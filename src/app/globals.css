@@ -1,0 +1,158 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef2f6;
+  --bg-horizon: #0c2136;
+  --text-ink: #17212b;
+  --text-muted: #52606d;
+  --text-subtle: #7b8794;
+  --accent-ocean: #1b5e9e;
+  --accent-sky: #0284c7;
+  --accent-earth: #b85c2d;
+  --accent-biosphere: #147463;
+  --border-hairline: #e2e8f0;
+  --border-strong: #cbd5e1;
+}
+
+@theme inline {
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--text-ink);
+  --color-surface: var(--bg-surface);
+  --color-horizon: var(--bg-horizon);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), Georgia, Cambria, serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html {
+  color-scheme: light;
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-ink);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+@keyframes kosmosFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kosmosSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes kosmosSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kosmosPulseRing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+.kosmos-fade-up {
+  animation: kosmosFadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kosmos-drawer-in {
+  animation: kosmosSlideInRight 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kosmos-card-pop {
+  animation: kosmosSlideUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kosmos-pulse-ring {
+  animation: kosmosPulseRing 2.6s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kosmos-fade-up,
+  .kosmos-drawer-in,
+  .kosmos-card-pop,
+  .kosmos-pulse-ring {
+    animation: none !important;
+  }
+}
+
+/* Soft Earth Explorer MapLibre controls */
+.maplibregl-ctrl-attrib {
+  background: rgba(12, 33, 54, 0.75) !important;
+  backdrop-filter: blur(8px);
+  color: #cbd5e1 !important;
+  font-size: 10px !important;
+  border-top-left-radius: 8px;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #bae6fd !important;
+}
+
+.maplibregl-ctrl-group {
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.25) !important;
+  border-radius: 9999px !important;
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14) !important;
+}
+
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid rgba(148, 163, 184, 0.2) !important;
+}
+
+.maplibregl-ctrl-group button span {
+  filter: none;
+}
+
+.maplibregl-popup-content {
+  background: rgba(255, 255, 255, 0.97) !important;
+  backdrop-filter: blur(12px);
+  color: #17212b !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 14px !important;
+  padding: 12px 14px !important;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: #ffffff !important;
+  border-bottom-color: #ffffff !important;
+}

@@ -1,0 +1,448 @@
+"use client";
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import {
+  ArrowUpRight,
+  Clock,
+  Compass,
+  Filter,
+  Globe2,
+  RefreshCw,
+  Search,
+  Terminal,
+} from "lucide-react";
+import { EpistemicBadge } from "@/components/ui/EpistemicBadge";
+import { SourceAttribution } from "@/components/ui/SourceAttribution";
+import { EVENT_CATEGORIES, getCategoryMeta } from "@/lib/data/event-categories";
+import type {
+  CountrySummaryDto,
+  EventRecordDto,
+  EventsQueryResult,
+} from "@/lib/queries/events";
+import type { EpistemicStatus, EventCategory } from "@/types/kosmos";
+
+function formatUtcDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function EventTrackerClient() {
+  const searchParams = useSearchParams();
+
+  const [q, setQ] = useState(searchParams.get("q") ?? "");
+  const [category, setCategory] = useState<EventCategory | "">(
+    (searchParams.get("category") as EventCategory) || ""
+  );
+  const [epistemicStatus, setEpistemicStatus] = useState<EpistemicStatus | "">(
+    (searchParams.get("epistemicStatus") as EpistemicStatus) || ""
+  );
+  const [country, setCountry] = useState(
+    (searchParams.get("country") ?? "").toUpperCase()
+  );
+  const [days, setDays] = useState(searchParams.get("days") ?? "");
+  const [offset, setOffset] = useState(0);
+
+  const [countries, setCountries] = useState<CountrySummaryDto[]>([]);
+  const [eventsData, setEventsData] = useState<EventsQueryResult | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const queryKey = `${q}:${category}:${epistemicStatus}:${country}:${days}:${offset}:${refreshTick}`;
+  const loading = loadedKey !== queryKey;
+
+  useEffect(() => {
+    fetch("/api/countries")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.countries) {
+          setCountries(json.countries);
+        }
+      })
+      .catch(() => {
+        // Non-fatal; country filter simply stays minimal if offline
+      });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const params = new URLSearchParams();
+    params.set("limit", "25");
+    params.set("offset", String(offset));
+    if (q.trim()) params.set("q", q.trim());
+    if (category) params.set("category", category);
+    if (epistemicStatus) params.set("epistemicStatus", epistemicStatus);
+    if (country) params.set("country", country);
+    if (days) params.set("days", days);
+
+    fetch(`/api/events?${params.toString()}`)
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+        return json as EventsQueryResult;
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setError(null);
+          setEventsData(data);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load global events"
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadedKey(queryKey);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [q, category, epistemicStatus, country, days, offset, queryKey]);
+
+  const handleResetFilters = () => {
+    setQ("");
+    setCategory("");
+    setEpistemicStatus("");
+    setCountry("");
+    setDays("");
+    setOffset(0);
+  };
+
+  const events: EventRecordDto[] = eventsData?.events ?? [];
+  const total = eventsData?.total ?? 0;
+
+  return (
+    <div className="kosmos-fade-up mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+      {/* Header */}
+      <header className="border-b border-slate-200/80 pb-7">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-[#1b5e9e]">
+              News feed · Global Event Tracker
+            </p>
+            <h1 className="mt-1.5 font-serif text-3xl font-normal tracking-tight text-slate-900 sm:text-4xl">
+              Live world event feed
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
+              Chronological stream of global geopolitical news with timestamps,
+              original source links, and verification labels.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-[#1b5e9e]/40 hover:text-[#1b5e9e]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
+            </button>
+            <Link
+              href="/geopulse"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0C2136] px-4 py-2 text-xs font-medium text-white shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#133557]"
+            >
+              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+              Open live map
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Filters */}
+      <section
+        aria-label="Event filters"
+        className="mt-6 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs"
+      >
+        <div className="flex items-center justify-between gap-2 pb-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <Filter className="h-3.5 w-3.5 text-[#1b5e9e]" aria-hidden="true" />
+            <span>Filter events</span>
+            {eventsData ? (
+              <span className="font-normal text-slate-400">· {total} matching</span>
+            ) : null}
+          </div>
+          {(q || category || epistemicStatus || country || days) ? (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="text-xs font-medium text-[#1b5e9e] hover:underline"
+            >
+              Clear filters
+            </button>
+          ) : null}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* Keyword search */}
+          <label className="relative block">
+            <span className="sr-only">Search headlines</span>
+            <Search
+              className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setOffset(0);
+              }}
+              placeholder="Search headlines..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50/80 py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+            />
+          </label>
+
+          {/* Category */}
+          <select
+            aria-label="Filter by category"
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value as EventCategory | "");
+              setOffset(0);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+          >
+            <option value="">All topics</option>
+            {EVENT_CATEGORIES.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.label}
+              </option>
+            ))}
+          </select>
+
+          {/* Epistemic status */}
+          <select
+            aria-label="Filter by verification status"
+            value={epistemicStatus}
+            onChange={(e) => {
+              setEpistemicStatus(e.target.value as EpistemicStatus | "");
+              setOffset(0);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+          >
+            <option value="">All verification levels</option>
+            <option value="verified_fact">Verified fact</option>
+            <option value="corroborated_report">Corroborated report</option>
+            <option value="unverified_report">Reported signal</option>
+            <option value="analysis">Editorial analysis</option>
+          </select>
+
+          {/* Country */}
+          <select
+            aria-label="Filter by country"
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setOffset(0);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+          >
+            <option value="">All countries ({countries.length})</option>
+            {countries.map((c) => (
+              <option key={c.iso3} value={c.iso3}>
+                {c.name} [{c.iso3}]
+                {c.eventCount > 0 ? ` (${c.eventCount})` : ""}
+              </option>
+            ))}
+          </select>
+
+          {/* Time window */}
+          <select
+            aria-label="Filter by time window"
+            value={days}
+            onChange={(e) => {
+              setDays(e.target.value);
+              setOffset(0);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+          >
+            <option value="">All Time</option>
+            <option value="1">Last 24 Hours</option>
+            <option value="7">Last 7 Days</option>
+            <option value="30">Last 30 Days</option>
+          </select>
+        </div>
+      </section>
+
+      {/* Error State */}
+      {error ? (
+        <div className="mt-6 rounded-md border border-rose-300 bg-rose-50 p-4 text-xs text-rose-800">
+          Failed to query events: {error}
+        </div>
+      ) : null}
+
+      {/* Feed */}
+      <section className="mt-6 space-y-3" aria-label="Event list">
+        {loading && events.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center font-mono text-xs text-slate-500 shadow-xs">
+            Loading event ledger from Supabase...
+          </div>
+        ) : events.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-8 shadow-xs sm:p-10">
+            <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-wider text-[#164E87]">
+              <Globe2 className="h-4 w-4" aria-hidden="true" />
+              <span>No Ingested Events Found</span>
+            </div>
+            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-600">
+              {q || category || epistemicStatus || country || days
+                ? "No records match the selected filters. Try broadening or clearing your filters."
+                : "Your Supabase events table currently has 0 ingested records. KOSMOS never fabricates geopolitical events—run the GDELT DOC 2.0 ingestion CLI locally to populate verified source-linked articles."}
+            </p>
+            <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-700">
+              <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-500">
+                <Terminal className="h-3.5 w-3.5 text-[#164E87]" />
+                <span>Local Ingestion Command</span>
+              </div>
+              <code className="mt-2 block text-[#164E87]">
+                npm.cmd run ingest:gdelt -- --limit 15 --timespan 24h
+              </code>
+              <p className="mt-2 text-[11px] text-slate-500">
+                Requires SUPABASE_SERVICE_ROLE_KEY in .env.local (see
+                docs/INGESTION.md).
+              </p>
+            </div>
+          </div>
+        ) : (
+          events.map((evt) => {
+            const catMeta = getCategoryMeta(evt.category);
+            const primarySource = evt.sources[0];
+
+            return (
+              <article
+                key={evt.id}
+                className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-[#1b5e9e]/40 hover:shadow-md"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-normal ${catMeta.badgeClass}`}
+                    >
+                      {catMeta.label}
+                    </span>
+                    <EpistemicBadge status={evt.epistemicStatus} />
+                    {evt.countries.map((c) => (
+                      <button
+                        key={`${evt.id}-${c.iso3}-${c.role}`}
+                        type="button"
+                        onClick={() => {
+                          setCountry(c.iso3);
+                          setOffset(0);
+                        }}
+                        className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-700 transition-colors hover:bg-sky-50 hover:text-[#1b5e9e]"
+                      >
+                        {c.name} ({c.iso3})
+                      </button>
+                    ))}
+                  </div>
+
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 tabular-nums">
+                    <Clock className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                    {formatUtcDate(evt.occurredAt)}
+                  </span>
+                </div>
+
+                <h2 className="mt-3 font-serif text-xl font-normal text-slate-900">
+                  {primarySource?.originalUrl ? (
+                    <a
+                      href={primarySource.originalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="transition-colors hover:text-[#1b5e9e]"
+                    >
+                      {evt.title}
+                    </a>
+                  ) : (
+                    evt.title
+                  )}
+                </h2>
+
+                <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                  {evt.summary}
+                </p>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {primarySource ? (
+                      <SourceAttribution
+                        sourceName={
+                          primarySource.publisherDomain
+                            ? `${primarySource.sourceName} · ${primarySource.publisherDomain}`
+                            : primarySource.sourceName
+                        }
+                        license={primarySource.language ?? undefined}
+                        url={primarySource.originalUrl}
+                      />
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    {evt.lat !== null && evt.lng !== null ? (
+                      <Link
+                        href={`/geopulse?event=${evt.id}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1b5e9e] hover:underline"
+                      >
+                        See on live map
+                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    ) : evt.countries[0] ? (
+                      <Link
+                        href={`/geopulse?country=${evt.countries[0].iso3}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1b5e9e] hover:underline"
+                      >
+                        Inspect {evt.countries[0].iso3} on map
+                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    ) : null}
+                  </div>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </section>
+
+      {/* Pagination */}
+      {total > 25 ? (
+        <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-4 font-mono text-xs text-slate-600">
+          <span>
+            Showing {offset + 1}–{Math.min(offset + events.length, total)} of{" "}
+            {total}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={offset === 0}
+              onClick={() => setOffset((prev) => Math.max(0, prev - 25))}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 disabled:opacity-40 hover:border-[#164E87]"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={!eventsData?.hasMore}
+              onClick={() => setOffset((prev) => prev + 25)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 disabled:opacity-40 hover:border-[#164E87]"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
