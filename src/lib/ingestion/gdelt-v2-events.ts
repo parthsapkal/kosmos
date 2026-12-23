@@ -129,9 +129,9 @@ export async function fetchNormalizedGdeltV2Events(
     maxRecords
   );
 
-  // Enrich live ingested rows with public <head> title/description metadata (never full body)
-  await enrichEventsWithHeadMetadata(parsed);
-  return parsed;
+  // Enrich live ingested rows with public <head> title/description or lead excerpt
+  const enriched = await enrichEventsWithHeadMetadata(parsed);
+  return enriched;
 }
 
 function decodeBasicHtml(input: string): string {
@@ -161,11 +161,17 @@ export function deriveHeadlineFromUrl(rawUrl: string): string | null {
     const segments = pathname
       .split("/")
       .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !/^\d+$/.test(s));
+      .filter(
+        (s) =>
+          s.length > 0 &&
+          !/^\d+$/.test(s) &&
+          !/^article_[0-9a-f-]+(?:\.html?)?$/i.test(s)
+      );
     const slug = segments[segments.length - 1];
     if (!slug) return null;
     const cleaned = slug
       .replace(/\.(html?|php|aspx?)$/i, "")
+      .replace(/[-_]\d{6,}(?:_\d+)?$/i, "")
       .replace(/-[a-z0-9]{4,10}$/i, (m) => (/\d/.test(m) ? "" : m))
       .replace(/[-_]+/g, " ")
       .trim();
@@ -178,36 +184,84 @@ export function deriveHeadlineFromUrl(rawUrl: string): string | null {
   }
 }
 
+function cleanPublisherSuffix(title: string): string {
+  return title
+    .replace(/\s+[|\-–—]\s+[^|\-–—]{2,40}$/, "")
+    .trim();
+}
+
+function extractLeadParagraph(html: string): string | null {
+  const withoutScripts = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const matches = withoutScripts.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi);
+  for (const m of matches) {
+    const text = decodeBasicHtml(m[1].replace(/<[^>]+>/g, " "));
+    if (text.length < 70) continue;
+    if (
+      /\b(cookie|subscribe|sign in|log in|all rights reserved|javascript|featured\s+lebanon|share:\s*$)/i.test(
+        text
+      )
+    ) {
+      continue;
+    }
+    if (text.length <= 260) return text;
+    const sentenceCut = text.slice(0, 260).lastIndexOf(". ");
+    return sentenceCut > 90
+      ? text.slice(0, sentenceCut + 1)
+      : `${text.slice(0, 257)}...`;
+  }
+  return null;
+}
+
 function extractHeadMeta(htmlHead: string): {
   title: string | null;
   description: string | null;
 } {
   const ogTitle =
-    /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']{8,300})["']/i.exec(
+    /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([\s\S]{8,300}?)["']/i.exec(
       htmlHead
     )?.[1] ??
-    /<meta[^>]+content=["']([^"']{8,300})["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i.exec(
+    /<meta[^>]+content=["']([\s\S]{8,300}?)["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i.exec(
       htmlHead
     )?.[1];
-  const rawTitleTag = /<title[^>]*>([^<]{8,300})<\/title>/i.exec(
+  const rawTitleTag = /<title[^>]*>([\s\S]{8,300}?)<\/title>/i.exec(
     htmlHead
   )?.[1];
 
-  let title = ogTitle ? decodeBasicHtml(ogTitle) : rawTitleTag ? decodeBasicHtml(rawTitleTag) : null;
-  if (title && (/\b(just a moment|access denied|attention required|cloudflare|403 forbidden)\b/i.test(title))) {
+  let title = ogTitle
+    ? decodeBasicHtml(ogTitle)
+    : rawTitleTag
+      ? cleanPublisherSuffix(decodeBasicHtml(rawTitleTag))
+      : null;
+  if (
+    title &&
+    /\b(just a moment|access denied|attention required|cloudflare|403 forbidden|404 not found)\b/i.test(
+      title
+    )
+  ) {
     title = null;
   }
 
   const descMatch =
-    /<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']{20,500})["']/i.exec(
+    /<meta[^>]+(?:name|property)=["'](?:description|og:description|twitter:description)["'][^>]+content=["']([\s\S]{20,600}?)["']/i.exec(
       htmlHead
     )?.[1] ??
-    /<meta[^>]+content=["']([^"']{20,500})["'][^>]+(?:name|property)=["'](?:description|og:description)["']/i.exec(
+    /<meta[^>]+content=["']([\s\S]{20,600}?)["'][^>]+(?:name|property)=["'](?:description|og:description|twitter:description)["']/i.exec(
       htmlHead
     )?.[1];
   let description = descMatch ? decodeBasicHtml(descMatch) : null;
-  if (description && /\b(enable javascript|cookies|subscribe to read)\b/i.test(description)) {
+  if (
+    description &&
+    /\b(enable javascript|cookies|subscribe to read|cloudflare)\b/i.test(
+      description
+    )
+  ) {
     description = null;
+  }
+
+  if (!description) {
+    description = extractLeadParagraph(htmlHead);
   }
 
   return { title, description };
@@ -215,55 +269,61 @@ function extractHeadMeta(htmlHead: string): {
 
 async function enrichEventsWithHeadMetadata(
   items: NormalizedGdeltArticle[]
-): Promise<void> {
+): Promise<NormalizedGdeltArticle[]> {
+  const verified: NormalizedGdeltArticle[] = [];
   await Promise.allSettled(
     items.map(async (item) => {
       try {
         const res = await fetch(item.originalUrl, {
           headers: {
             Accept: "text/html,application/xhtml+xml",
-            "User-Agent": "KOSMOS-Metadata-Bot/0.1 (+https://kosmosgeo.vercel.app)",
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
           },
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(4500),
         });
         if (!res.ok) return;
         const reader = res.body?.getReader();
         if (!reader) return;
-        let headChunk = "";
+        let htmlChunk = "";
         const decoder = new TextDecoder();
-        while (headChunk.length < 28000) {
+        while (htmlChunk.length < 130000) {
           const { done, value } = await reader.read();
           if (done) break;
-          headChunk += decoder.decode(value, { stream: true });
-          if (headChunk.includes("</head>")) break;
+          htmlChunk += decoder.decode(value, { stream: true });
+          if (
+            htmlChunk.includes("</head>") &&
+            /og:description|name=["']description["']/i.test(htmlChunk)
+          ) {
+            break;
+          }
         }
         await reader.cancel().catch(() => {});
 
-        const { title, description } = extractHeadMeta(headChunk);
+        const { title, description } = extractHeadMeta(htmlChunk);
+        if (!description) return;
         if (title) {
           item.title = title.slice(0, 500);
         }
-        if (description) {
-          const deck =
-            description.length > 260
-              ? `${description.slice(0, 257)}...`
-              : description;
-          item.summary = item.locationName
-            ? `${deck} (${item.locationName})`
-            : deck;
-        }
+        const deck =
+          description.length > 260
+            ? `${description.slice(0, 257)}...`
+            : description;
+        item.summary = item.locationName ? `${deck} (${item.locationName})` : deck;
+        verified.push(item);
       } catch {
-        // Keep clean slug/actor fallback if host times out or blocks automated fetches
+        // Skip hosts that block or fail summary extraction
       }
     })
   );
+  return verified;
 }
 
 const NON_GEOPOLITICAL_URL_PATTERN =
-  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\/|(missing-man|nightclub|car-crash|fatal-crash|robbery|homicide|murder-trial|lottery-winner)/i;
+  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\/|(missing-man|nightclub|car-crash|fatal-crash|robbery|homicide|murder-trial|lottery-winner|tightrope|clint-eastwood|halfway-house|handgun-ban|chatgpt-claims|sci-fi-books|jacky-liang|hate-crime|sheriff-pleads)/i;
 
 const GEOPOLITICAL_URL_HINT_PATTERN =
-  /(diplom|treaty|summit|sanction|tariff|trade|election|parliament|president|minister|ceasefire|war-crime|shelling|military|border|nato|un-|united-nations|g20|brics|asean|security|conflict|nuclear|energy|oil|pipeline|crisis|refugee|humanitarian|protest|coup|rail-link)/i;
+  /(diplom|treaty|summit|sanction|tariff|trade|election|parliament|president|minister|ceasefire|war-crime|shelling|military|border|nato|un-|united-nations|g20|brics|asean|security|conflict|nuclear|energy|oil|lng|pipeline|crisis|refugee|humanitarian|protest|coup|rail-link|rare-earth|chip-curb|export|visa|defence|defense)/i;
 
 export function parseGdeltV2CsvRows(
   csvText: string,
@@ -316,14 +376,7 @@ export function parseGdeltV2CsvRows(
     if (!rawUrl || NON_GEOPOLITICAL_URL_PATTERN.test(rawUrl)) continue;
 
     const isBilateral = linkedIso3s.length >= 2;
-    const isHighSignalConflict = ["15", "16", "17", "18", "19", "20"].includes(
-      rootCode
-    );
-    if (
-      !isBilateral &&
-      !isHighSignalConflict &&
-      !GEOPOLITICAL_URL_HINT_PATTERN.test(rawUrl)
-    ) {
+    if (!isBilateral && !GEOPOLITICAL_URL_HINT_PATTERN.test(rawUrl)) {
       continue;
     }
 
