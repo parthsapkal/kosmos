@@ -1,36 +1,128 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# KOSMOS
 
-## Getting Started
+> **Understand the world. Connect the dots.**  
+> Geopolitical intelligence and global exploration platform built on public data, clear epistemic standards, and interactive geospatial visualization.
 
-First, run the development server:
+**Live Platform:** [kosmosgeo.vercel.app](https://kosmosgeo.vercel.app) · [kosmos-theta-three.vercel.app](https://kosmos-theta-three.vercel.app)  
+**Detailed Guide PDF:** [docs/KOSMOS_How_It_Works_and_User_Guide.pdf](./docs/KOSMOS_How_It_Works_and_User_Guide.pdf)
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+---
+
+## How KOSMOS Works
+
+KOSMOS turns continuously synced open geopolitical feeds, multilateral trade/energy statistics, and official diplomatic registries into a cohesive five-module atlas without fabricating events or republishing copyrighted full-text articles.
+
+```text
+┌───────────────────────────┐      ┌─────────────────────────────────────┐      ┌───────────────────────┐      ┌──────────────────────────┐
+│  1. Public Data Feeds     │      │  2. Automated Ingestion Pipeline    │      │  3. Supabase Postgres │      │  4. Next.js APIs & UI    │
+│  • GDELT v2 CSV (15-min)  │ ───► │  • pg_cron (0 */2 * * * UTC)        │ ───► │  • 11 tables          │ ───► │  • 6 Zod-guarded APIs    │
+│  • UN News RSS            │      │  • Edge Fn: sync-live-feeds         │      │  • Events + sources   │      │  • Three.js 3D Globe     │
+│  • UN Comtrade & WDI      │      │  • Meta / lead <p> news summaries   │      │  • Trade & alliances  │      │  • MapLibre 2D Atlas     │
+│  • OWID Energy & Treaties │      │  • Entity decode + URL deduplication│      │  • Briefings          │      │  • Drawers & Event Feed  │
+└───────────────────────────┘      └─────────────────────────────────────┘      └───────────────────────┘      └──────────────────────────┘
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## First-Screen 3D Earth Entry Experience
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Opening `/` loads `GeoPulseEntryExperience` (`src/modules/entry/GeoPulseEntryExperience.tsx`) and dynamically mounts a client-only **Three.js** planetary globe (`EarthGlobeCanvas.tsx`):
 
-## Learn More
+- **Custom GLSL Planet Surface:** Combines sunlit Earth textures, soft day/night solar terminator shading, night-side city lights, ocean specular glint, an independently rotating cloud layer, starfield, and Rayleigh-style blue horizon scatter.
+- **Continuous Orbital Descent:** Clicking Earth animates a `2350ms` descent through the atmosphere and clouds straight into the pre-mounted **MapLibre GL JS** map (`center: [16, 20]`, `zoom: 2.05`).
+- **Accessibility & Controls:** Respects `prefers-reduced-motion: reduce`, skips automatically on repeat visits (`localStorage` key `kosmos.entry.seen.v1`) or deep links (`?country=` / `?event=`), provides a visible **Skip Intro** control, falls back gracefully if WebGL is unavailable, and supports replay via `?intro=replay` (**Earth entry**).
 
-To learn more about Next.js, take a look at the following resources:
+---
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Five Core Modules
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Module | Route | What It Does & How It Is Used |
+| :--- | :--- | :--- |
+| **GeoPulse** | `/` · `/geopulse` | Full-viewport continuous-scroll MapLibre globe (`renderWorldCopies: true`) with 3 visual styles (*Earth Satellite*, *Night Vector*, *Atlas Grid*), 7 event topic filters, time windows (`24h` / `7d` / `30d` / `All`), guided region flights, 177-territory hover telemetry, Country Intelligence Drawer, clickable summarized event pins, and an optional labeled **Demo pins** toggle. |
+| **World Dependencies** | `/dependencies` | Interactive bilateral trade and resource reliance explorer across 5 strategic commodities (`HS 2709` Crude Oil, `HS 2711` Natural Gas & LNG, `HS 8542` Semiconductors, `HS 1001` Wheat, `HS 2603` Copper), showing partner dollar share, top-3 concentration, U.S. EIA maritime chokepoints, and World Bank / OWID energy indicators. |
+| **World Explained** | `/explained` · `/explained/[slug]` | Long-form geopolitical briefings filterable by country (`ISO3`), explicitly separating **Verified Facts** from structured **Analysis** (historical roots, actor motivations, consequences), cross-linked to GeoPulse events and primary citations. |
+| **PowerMap** | `/powermap` | Explores defense alliances, treaties, diplomatic compacts, and sanctions by country, relationship domain, or multilateral bloc (`NATO`, `EU`, `BRICS+`, `ASEAN`, `Quad`, `G7`, etc.) with antimeridian-safe great-circle arcs (`buildAntimeridianSafeArc`). |
+| **Global Event Tracker** | `/tracker` | Searchable chronological intelligence feed (`25` records/page) with keyword search (`q`), category, epistemic status, country (`ISO3`), and time-window filters, preserving UTC timestamps and original source links. |
 
-## Deploy on Vercel
+Every record's verification methodology and open licensing registry is documented in-app at **`/methodology`**.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+---
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Automated Ingestion & Real News Summarization
+
+Live event nodes stay current automatically without manual intervention:
+
+1. **Scheduled Background Sync:** Supabase executes an active `pg_cron` schedule (`kosmos-sync-live-feeds`, `0 */2 * * *` — every 2 hours UTC), invoking the deployed Supabase Edge Function `supabase/functions/sync-live-feeds/index.ts` authenticated via Vault (`x-kosmos-cron-token`).
+2. **Feed Filtering:** Pulls geolocated events from **GDELT v2 Events** (filtering bilateral geopolitical actors and URLs) alongside official multilateral dispatches from **UN News RSS**.
+3. **Real News Summaries (No Synthetic Stubs):** For each candidate article, the summarizer fetches up to `130 KB` of publisher HTML with a standard browser `User-Agent` and extracts the 1–2 sentence news summary from `<meta name="description">`, `og:description`, `twitter:description`, or the first clean journalistic `<p>` lead paragraph.
+4. **Quality & Copyright Guardrails:** Decodes HTML entities, cleans boilerplate URL titles, rejects non-geopolitical noise or stub pages lacking a valid summary, deduplicates idempotently by canonical URL and external ID, and never downloads or stores full copyrighted articles.
+
+---
+
+## Epistemic Classification (`/methodology`)
+
+Every event, flow, treaty, and briefing carries an explicit verification status so users can distinguish verified empirical data from news reporting or commentary:
+
+- **`verified_fact`** — Empirical statistics, official charters, or multilateral registries (World Bank WDI, UN Comtrade, OWID Energy, NATO, EU/UN Sanctions).
+- **`corroborated_report`** — Event reporting corroborated across independent feeds or official multilateral dispatches (e.g., UN News).
+- **`unverified_report`** — Automated single-source media reports (e.g., GDELT items) awaiting independent corroboration.
+- **`analysis`** — Structured contextual interpretation in *World Explained*; never presented as raw empirical fact.
+- **`simulated`** — Clearly labeled illustration toggle (*Demo pins*) kept strictly separate from live records.
+
+---
+
+## Architecture, Database & APIs
+
+### Repository Structure
+- `src/app/(platform)/` — Next.js App Router pages (`/`, `/geopulse`, `/dependencies`, `/explained`, `/explained/[slug]`, `/powermap`, `/tracker`, `/methodology`)
+- `src/app/api/` — Read-only Zod-validated API routes (`/api/health`, `/api/countries`, `/api/events`, `/api/dependencies`, `/api/powermap`, `/api/briefings`, `/api/briefings/[slug]`)
+- `src/modules/` — UI and map modules (`entry`, `geopulse`, `dependencies`, `explained`, `powermap`, `tracker`)
+- `src/lib/ingestion/` — GDELT DOC 2.0, GDELT v2 CSV, UN News RSS, World Bank, OWID, and UN Comtrade ingestion modules
+- `src/lib/queries/` — Zod query schemas and DTO mappers for public APIs
+- `src/db/` — Drizzle ORM schema definitions and database utilities
+- `supabase/functions/sync-live-feeds/` — Production Deno Edge Function for 2-hour live sync and backfill cleanup
+
+### Core Database Tables (`public`)
+- `countries`, `sources`
+- `events`, `event_sources`, `event_countries`
+- `country_indicators`, `country_relationships`
+- `briefings`, `briefing_countries`, `briefing_events`, `briefing_sources`
+
+### Security Boundaries
+- All public Next.js API routes are read-only and validate every query string with Zod before querying Supabase.
+- `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, and `kosmos_cron_token` are strictly server/Vault-only and never exposed in browser bundles or public responses.
+
+---
+
+## Local Development & Scripts
+
+### 1. Configure Environment
+Copy `.env.example` to `.env.local` and supply your Supabase values:
+
+```env
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-or-secret-key
+DATABASE_URL=postgresql://...
+```
+
+### 2. Run & Verify Locally
+
+```bash
+npm install
+npm run dev          # Start Next.js development server at http://localhost:3000
+npm run typecheck    # TypeScript check (tsc --noEmit)
+npm run lint         # ESLint check
+npm test             # Run unit test suite (ingestion, query DTOs, map arc helpers)
+npm run build        # Production Next.js build
+```
+
+### 3. Manual Data Ingestion & Database Commands
+
+```bash
+npm run ingest:live           # Sync GDELT v2 + UN News live feeds locally
+npm run ingest:gdelt          # Run GDELT DOC 2.0 article ingestion
+npm run ingest:dependencies   # Sync UN Comtrade, World Bank WDI & OWID datasets
+npm run db:generate           # Generate Drizzle migrations
+npm run db:push               # Push Drizzle schema changes
+```
