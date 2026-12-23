@@ -135,7 +135,7 @@ const TRACKING_PARAM_PREFIXES = [
 ];
 
 const NON_GEOPOLITICAL_URL_PATTERN =
-  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\//i;
+  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\/|(missing-man|nightclub|car-crash|fatal-crash|robbery|homicide|murder-trial|lottery-winner)/i;
 
 const GEOPOLITICAL_URL_HINT_PATTERN =
   /(diplom|treaty|summit|sanction|tariff|trade|election|parliament|president|minister|ceasefire|war-crime|shelling|military|border|nato|un-|united-nations|g20|brics|asean|security|conflict|nuclear|energy|oil|pipeline|crisis|refugee|humanitarian|protest|coup|rail-link)/i;
@@ -248,6 +248,145 @@ function unzipSingleCsvBuffer(zipBuffer: Buffer): string {
   throw new Error(`Unsupported ZIP compression method: ${compressionMethod}`);
 }
 
+function decodeBasicHtml(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      String.fromCodePoint(Number.parseInt(dec, 10))
+    )
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&rsquo;|&lsquo;/gi, "'")
+    .replace(/&rdquo;|&ldquo;/gi, '"')
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function deriveHeadlineFromUrl(rawUrl: string): string | null {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const segments = pathname
+      .split("/")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !/^\d+$/.test(s));
+    const slug = segments[segments.length - 1];
+    if (!slug) return null;
+    const cleaned = slug
+      .replace(/\.(html?|php|aspx?)$/i, "")
+      .replace(/-[a-z0-9]{4,10}$/i, (m) => (/\d/.test(m) ? "" : m))
+      .replace(/[-_]+/g, " ")
+      .trim();
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length < 4) return null;
+    const sentence = words.join(" ");
+    return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+  } catch {
+    return null;
+  }
+}
+
+function extractHeadMeta(htmlHead: string): {
+  title: string | null;
+  description: string | null;
+} {
+  const ogTitle =
+    /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']{8,300})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{8,300})["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i.exec(
+      htmlHead
+    )?.[1];
+  const rawTitleTag = /<title[^>]*>([^<]{8,300})<\/title>/i.exec(
+    htmlHead
+  )?.[1];
+
+  let title = ogTitle
+    ? decodeBasicHtml(ogTitle)
+    : rawTitleTag
+      ? decodeBasicHtml(rawTitleTag)
+      : null;
+  if (
+    title &&
+    /\b(just a moment|access denied|attention required|cloudflare|403 forbidden)\b/i.test(
+      title
+    )
+  ) {
+    title = null;
+  }
+
+  const descMatch =
+    /<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']{20,500})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{20,500})["'][^>]+(?:name|property)=["'](?:description|og:description)["']/i.exec(
+      htmlHead
+    )?.[1];
+  let description = descMatch ? decodeBasicHtml(descMatch) : null;
+  if (
+    description &&
+    /\b(enable javascript|cookies|subscribe to read)\b/i.test(description)
+  ) {
+    description = null;
+  }
+
+  return { title, description };
+}
+
+async function fetchArticleHeadMeta(url: string): Promise<{
+  title: string | null;
+  description: string | null;
+}> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "User-Agent": "KOSMOS-Metadata-Bot/0.1 (+https://kosmosgeo.vercel.app)",
+      },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { title: null, description: null };
+    const reader = res.body?.getReader();
+    if (!reader) return { title: null, description: null };
+    let headChunk = "";
+    const decoder = new TextDecoder();
+    while (headChunk.length < 28000) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      headChunk += decoder.decode(value, { stream: true });
+      if (headChunk.includes("</head>")) break;
+    }
+    await reader.cancel().catch(() => {});
+    return extractHeadMeta(headChunk);
+  } catch {
+    return { title: null, description: null };
+  }
+}
+
+async function enrichItemsHeadMeta(items: NormalizedFeedItem[]): Promise<void> {
+  await Promise.allSettled(
+    items.map(async (item) => {
+      const { title, description } = await fetchArticleHeadMeta(item.originalUrl);
+      if (title) item.title = title.slice(0, 500);
+      if (description) {
+        const deck =
+          description.length > 260
+            ? `${description.slice(0, 257)}...`
+            : description;
+        item.summary = item.locationName
+          ? `${deck} (${item.locationName})`
+          : deck;
+      }
+    })
+  );
+}
+
 async function fetchGdeltV2Items(
   validIso3Set: Set<string>,
   maxRecords = 25
@@ -352,20 +491,28 @@ async function fetchGdeltV2Items(
 
     const actor1Name = formatActorName(cols[6] ?? "");
     const actor2Name = formatActorName(cols[16] ?? "");
-    const actorsLabel = [actor1Name, actor2Name].filter(Boolean).join(" — ");
+    if (!isBilateral && /^police|sheriff$/i.test(actor1Name)) continue;
 
-    const title = actorsLabel
-      ? `${actorsLabel}: ${cameoInfo.label} (${locationName})`
-      : `${cameoInfo.label} in ${locationName}`;
+    const actorsLabel = [actor1Name, actor2Name].filter(Boolean).join(" & ");
+    const slugHeadline = deriveHeadlineFromUrl(canonicalUrl);
+
+    const title =
+      slugHeadline ??
+      (actorsLabel
+        ? `${actorsLabel}: ${cameoInfo.label} (${locationName})`
+        : `${cameoInfo.label} in ${locationName}`);
 
     const urlHash = createHash("sha256").update(canonicalUrl).digest("hex");
     const externalKey = `gdelt-v2:${urlHash.slice(0, 32)}`;
+    const contextSummary = actorsLabel
+      ? `${cameoInfo.label} involving ${actorsLabel} near ${locationName}, reported by ${domain}.`
+      : `${cameoInfo.label} near ${locationName}, reported by ${domain}.`;
 
     results.push({
       externalId: externalKey,
       externalItemId: externalKey,
       title: title.slice(0, 500),
-      summary: `Automated GDELT v2 CAMEO event (${cameoInfo.label}) geolocated near ${locationName}, linked to ${domain}. Single-source media report requiring corroboration.`,
+      summary: contextSummary,
       originalUrl: canonicalUrl,
       publisherDomain: domain,
       language: null,
@@ -382,6 +529,7 @@ async function fetchGdeltV2Items(
     });
   }
 
+  await enrichItemsHeadMeta(results);
   return results;
 }
 
@@ -727,11 +875,80 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  // Enrich any legacy GDELT v2 rows that still carry boilerplate CAMEO summaries
+  let legacyUpdated = 0;
+  let legacyRemoved = 0;
+  const { data: legacyRows } = await supabase
+    .from("events")
+    .select(
+      "id, title, summary, location_name, event_sources ( id, original_url, publisher_domain )"
+    )
+    .like("summary", "Automated GDELT v2 CAMEO event%")
+    .limit(50);
+
+  if (legacyRows && legacyRows.length > 0) {
+    await Promise.allSettled(
+      legacyRows.map(async (row) => {
+        const srcList = Array.isArray(row.event_sources)
+          ? row.event_sources
+          : [];
+        const src = srcList[0] as
+          | { id?: string; original_url?: string; publisher_domain?: string }
+          | undefined;
+        const url = src?.original_url;
+        const domain = src?.publisher_domain ?? "source link";
+
+        if (
+          url &&
+          (NON_GEOPOLITICAL_URL_PATTERN.test(url) ||
+            /^Police\s+—/i.test(String(row.title ?? "")))
+        ) {
+          await supabase.from("events").delete().eq("id", row.id);
+          legacyRemoved++;
+          return;
+        }
+
+        let nextTitle = deriveHeadlineFromUrl(url ?? "") ?? String(row.title);
+        let nextSummary = row.location_name
+          ? `Geopolitical report near ${row.location_name}, covered by ${domain}.`
+          : `Geopolitical report covered by ${domain}.`;
+
+        if (url) {
+          const headMeta = await fetchArticleHeadMeta(url);
+          if (headMeta.title) nextTitle = headMeta.title.slice(0, 500);
+          if (headMeta.description) {
+            const deck =
+              headMeta.description.length > 260
+                ? `${headMeta.description.slice(0, 257)}...`
+                : headMeta.description;
+            nextSummary = row.location_name
+              ? `${deck} (${row.location_name})`
+              : deck;
+          }
+        }
+
+        await supabase
+          .from("events")
+          .update({ title: nextTitle, summary: nextSummary })
+          .eq("id", row.id);
+        if (src?.id) {
+          await supabase
+            .from("event_sources")
+            .update({ original_title: nextTitle })
+            .eq("id", src.id);
+        }
+        legacyUpdated++;
+      })
+    );
+  }
+
   return new Response(
     JSON.stringify({
       ok: feeds.length > 0,
       syncedAt: new Date().toISOString(),
       feeds,
+      legacyUpdated,
+      legacyRemoved,
       errors,
     }),
     {

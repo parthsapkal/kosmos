@@ -122,17 +122,145 @@ export async function fetchNormalizedGdeltV2Events(
   const zipBuf = Buffer.from(await zipRes.arrayBuffer());
   const csvText = unzipSingleCsvBuffer(zipBuf);
   const retrievedAt = new Date();
-
-  return parseGdeltV2CsvRows(
+  const parsed = parseGdeltV2CsvRows(
     csvText,
     options.validIso3Set,
     retrievedAt,
     maxRecords
   );
+
+  // Enrich live ingested rows with public <head> title/description metadata (never full body)
+  await enrichEventsWithHeadMetadata(parsed);
+  return parsed;
+}
+
+function decodeBasicHtml(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      String.fromCodePoint(Number.parseInt(dec, 10))
+    )
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&rsquo;|&lsquo;/gi, "'")
+    .replace(/&rdquo;|&ldquo;/gi, '"')
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function deriveHeadlineFromUrl(rawUrl: string): string | null {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const segments = pathname
+      .split("/")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !/^\d+$/.test(s));
+    const slug = segments[segments.length - 1];
+    if (!slug) return null;
+    const cleaned = slug
+      .replace(/\.(html?|php|aspx?)$/i, "")
+      .replace(/-[a-z0-9]{4,10}$/i, (m) => (/\d/.test(m) ? "" : m))
+      .replace(/[-_]+/g, " ")
+      .trim();
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length < 4) return null;
+    const sentence = words.join(" ");
+    return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+  } catch {
+    return null;
+  }
+}
+
+function extractHeadMeta(htmlHead: string): {
+  title: string | null;
+  description: string | null;
+} {
+  const ogTitle =
+    /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']{8,300})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{8,300})["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i.exec(
+      htmlHead
+    )?.[1];
+  const rawTitleTag = /<title[^>]*>([^<]{8,300})<\/title>/i.exec(
+    htmlHead
+  )?.[1];
+
+  let title = ogTitle ? decodeBasicHtml(ogTitle) : rawTitleTag ? decodeBasicHtml(rawTitleTag) : null;
+  if (title && (/\b(just a moment|access denied|attention required|cloudflare|403 forbidden)\b/i.test(title))) {
+    title = null;
+  }
+
+  const descMatch =
+    /<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']{20,500})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{20,500})["'][^>]+(?:name|property)=["'](?:description|og:description)["']/i.exec(
+      htmlHead
+    )?.[1];
+  let description = descMatch ? decodeBasicHtml(descMatch) : null;
+  if (description && /\b(enable javascript|cookies|subscribe to read)\b/i.test(description)) {
+    description = null;
+  }
+
+  return { title, description };
+}
+
+async function enrichEventsWithHeadMetadata(
+  items: NormalizedGdeltArticle[]
+): Promise<void> {
+  await Promise.allSettled(
+    items.map(async (item) => {
+      try {
+        const res = await fetch(item.originalUrl, {
+          headers: {
+            Accept: "text/html,application/xhtml+xml",
+            "User-Agent": "KOSMOS-Metadata-Bot/0.1 (+https://kosmosgeo.vercel.app)",
+          },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) return;
+        const reader = res.body?.getReader();
+        if (!reader) return;
+        let headChunk = "";
+        const decoder = new TextDecoder();
+        while (headChunk.length < 28000) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          headChunk += decoder.decode(value, { stream: true });
+          if (headChunk.includes("</head>")) break;
+        }
+        await reader.cancel().catch(() => {});
+
+        const { title, description } = extractHeadMeta(headChunk);
+        if (title) {
+          item.title = title.slice(0, 500);
+        }
+        if (description) {
+          const deck =
+            description.length > 260
+              ? `${description.slice(0, 257)}...`
+              : description;
+          item.summary = item.locationName
+            ? `${deck} (${item.locationName})`
+            : deck;
+        }
+      } catch {
+        // Keep clean slug/actor fallback if host times out or blocks automated fetches
+      }
+    })
+  );
 }
 
 const NON_GEOPOLITICAL_URL_PATTERN =
-  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\//i;
+  /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\/|(missing-man|nightclub|car-crash|fatal-crash|robbery|homicide|murder-trial|lottery-winner)/i;
 
 const GEOPOLITICAL_URL_HINT_PATTERN =
   /(diplom|treaty|summit|sanction|tariff|trade|election|parliament|president|minister|ceasefire|war-crime|shelling|military|border|nato|un-|united-nations|g20|brics|asean|security|conflict|nuclear|energy|oil|pipeline|crisis|refugee|humanitarian|protest|coup|rail-link)/i;
@@ -216,21 +344,30 @@ export function parseGdeltV2CsvRows(
 
     const actor1Name = formatActorName(cols[6] ?? "");
     const actor2Name = formatActorName(cols[16] ?? "");
-    const actorsLabel = [actor1Name, actor2Name].filter(Boolean).join(" — ");
+    if (!isBilateral && /^police|sheriff$/i.test(actor1Name)) continue;
 
-    const title = actorsLabel
-      ? `${actorsLabel}: ${cameoInfo.label} (${locationName})`
-      : `${cameoInfo.label} in ${locationName}`;
+    const actorsLabel = [actor1Name, actor2Name].filter(Boolean).join(" & ");
+    const slugHeadline = deriveHeadlineFromUrl(canonicalUrl);
+
+    const title =
+      slugHeadline ??
+      (actorsLabel
+        ? `${actorsLabel}: ${cameoInfo.label} (${locationName})`
+        : `${cameoInfo.label} in ${locationName}`);
 
     const urlHash = createHash("sha256").update(canonicalUrl).digest("hex");
     const externalKey = `gdelt-v2:${urlHash.slice(0, 32)}`;
     const precision = locationName.includes(",") ? "city" : "country";
 
+    const contextSummary = actorsLabel
+      ? `${cameoInfo.label} involving ${actorsLabel} near ${locationName}, reported by ${domain}.`
+      : `${cameoInfo.label} near ${locationName}, reported by ${domain}.`;
+
     results.push({
       externalId: externalKey,
       externalItemId: externalKey,
       title: title.slice(0, 500),
-      summary: `Automated GDELT v2 CAMEO event (${cameoInfo.label}) geolocated near ${locationName}, linked to ${domain}. Single-source media report requiring corroboration.`,
+      summary: contextSummary,
       originalUrl: canonicalUrl,
       publisherDomain: domain,
       language: null,

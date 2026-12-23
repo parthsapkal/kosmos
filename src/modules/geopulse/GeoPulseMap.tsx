@@ -427,11 +427,33 @@ export function GeoPulseMap({
     }
     markerInstancesRef.current = [];
 
-    const geocodedEvents = events.filter(
-      (evt) => evt.lat !== null && evt.lng !== null
-    );
+    const seenCoords = new Map<string, number>();
 
-    for (const evt of geocodedEvents) {
+    for (const evt of events) {
+      let baseLng = evt.lng;
+      let baseLat = evt.lat;
+
+      if (baseLat === null || baseLng === null) {
+        const linkedCountry = evt.countries
+          .map((c) => countryByIso3.get(c.iso3))
+          .find((c): c is CountrySummaryDto => Boolean(c));
+        if (!linkedCountry) continue;
+        baseLng = linkedCountry.centroidLng;
+        baseLat = linkedCountry.centroidLat;
+      }
+
+      // Apply a tiny deterministic spiral offset when multiple stories share a city/centroid
+      const coordKey = `${baseLng.toFixed(2)},${baseLat.toFixed(2)}`;
+      const stackIdx = seenCoords.get(coordKey) ?? 0;
+      seenCoords.set(coordKey, stackIdx + 1);
+      const angle = stackIdx * 1.45;
+      const offsetRadius = stackIdx === 0 ? 0 : 0.45 + stackIdx * 0.18;
+      const pinLng = baseLng + Math.cos(angle) * offsetRadius;
+      const pinLat = Math.max(
+        -82,
+        Math.min(82, baseLat + Math.sin(angle) * offsetRadius * 0.7)
+      );
+
       const catMeta = getCategoryMeta(evt.category);
       const el = document.createElement("button");
       el.type = "button";
@@ -459,14 +481,14 @@ export function GeoPulseMap({
         setSelectedSimNode(null);
         setSelectedEvent(evt);
         map.flyTo({
-          center: [evt.lng as number, evt.lat as number],
+          center: [pinLng, pinLat],
           zoom: Math.max(map.getZoom(), 4),
           duration: 850,
         });
       });
 
       const marker = new Marker({ element: el })
-        .setLngLat([evt.lng as number, evt.lat as number])
+        .setLngLat([pinLng, pinLat])
         .addTo(map);
       markerInstancesRef.current.push(marker);
     }
@@ -507,7 +529,7 @@ export function GeoPulseMap({
         markerInstancesRef.current.push(marker);
       }
     }
-  }, [mapReady, events, showSimulatedNodes]);
+  }, [mapReady, events, showSimulatedNodes, countryByIso3]);
 
   const handleThemeChange = (nextTheme: MapThemeId) => {
     setTheme(nextTheme);
@@ -904,10 +926,19 @@ export function GeoPulseMap({
               {selectedEvent.summary}
             </p>
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="h-3 w-3" aria-hidden="true" />
-                {formatUtcShort(selectedEvent.occurredAt)}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  {formatUtcShort(selectedEvent.occurredAt)}
+                </span>
+                {selectedEvent.locationName || selectedEvent.countries[0] ? (
+                  <span className="inline-flex items-center gap-1 text-slate-600">
+                    <MapPin className="h-3 w-3 text-[#1b5e9e]" aria-hidden="true" />
+                    {selectedEvent.locationName ??
+                      selectedEvent.countries.map((c) => c.name).join(", ")}
+                  </span>
+                ) : null}
+              </div>
               {selectedEvent.sources[0] ? (
                 <SourceAttribution
                   sourceName={
