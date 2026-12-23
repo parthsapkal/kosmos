@@ -24,12 +24,26 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://kosmosgeo.vercel.app"),
   title: {
     default: "KOSMOS — Understand the World. Connect the Dots.",
     template: "%s | KOSMOS",
   },
   description:
     "Geopolitical intelligence and global exploration platform connecting world events, trade dependencies, alliances, and historical context.",
+  openGraph: {
+    type: "website",
+    siteName: "KOSMOS",
+    title: "KOSMOS — Understand the World. Connect the Dots.",
+    description:
+      "Geopolitical intelligence and global exploration platform connecting world events, trade dependencies, alliances, and historical context.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "KOSMOS — Understand the World. Connect the Dots.",
+    description:
+      "Geopolitical intelligence and global exploration platform connecting world events, trade dependencies, alliances, and historical context.",
+  },
 };
 
 export default function RootLayout({

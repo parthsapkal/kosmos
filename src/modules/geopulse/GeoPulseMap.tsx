@@ -959,11 +959,11 @@ export function GeoPulseMap({
         <div
           className={`${
             entryConcealed ? "pointer-events-none" : "pointer-events-auto"
-          } flex flex-wrap items-center gap-1.5 rounded-full border border-white/50 bg-white/85 px-2.5 py-1.5 text-slate-800 shadow-lg backdrop-blur-xl`}
+          } flex max-w-full flex-wrap items-center gap-1 rounded-2xl border border-white/50 bg-white/85 px-2 py-1.5 text-slate-800 shadow-lg backdrop-blur-xl sm:gap-1.5 sm:rounded-full sm:px-2.5`}
         >
-          <div className="inline-flex items-center gap-2 px-2 text-xs text-slate-700">
+          <div className="inline-flex items-center gap-1.5 px-1.5 text-xs text-slate-700 sm:gap-2 sm:px-2">
             <Radio
-              className={`h-3.5 w-3.5 ${
+              className={`h-3.5 w-3.5 shrink-0 ${
                 totalEvents > 0 ? "text-emerald-600" : "text-slate-400"
               }`}
               aria-hidden="true"
@@ -978,7 +978,7 @@ export function GeoPulseMap({
           <button
             type="button"
             onClick={() => setShowModuleDock((prev) => !prev)}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-all duration-200 ${
+            className={`rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-200 sm:px-3 ${
               showModuleDock
                 ? "bg-[#0C2136] text-white"
                 : "bg-slate-100/90 text-slate-700 hover:bg-slate-200"
@@ -994,13 +994,13 @@ export function GeoPulseMap({
               setSelectedSimNode(null);
             }}
             aria-pressed={showSimulatedNodes}
-            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
               showSimulatedNodes
                 ? "bg-amber-100 text-amber-900"
                 : "bg-slate-100/90 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            <FlaskConical className="h-3 w-3" aria-hidden="true" />
+            <FlaskConical className="h-3 w-3 shrink-0" aria-hidden="true" />
             Demo pins
           </button>
 
@@ -1016,18 +1016,18 @@ export function GeoPulseMap({
                 onReplayIntro();
               }}
               title="Replay 3D Earth entry"
-              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200 sm:px-3"
             >
-              <Globe2 className="h-3 w-3 text-[#1b5e9e]" aria-hidden="true" />
+              <Globe2 className="h-3 w-3 shrink-0 text-[#1b5e9e]" aria-hidden="true" />
               <span>Earth entry</span>
             </button>
           ) : (
             <Link
               href="/?intro=replay"
               title="Replay 3D Earth entry"
-              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200 sm:px-3"
             >
-              <Globe2 className="h-3 w-3 text-[#1b5e9e]" aria-hidden="true" />
+              <Globe2 className="h-3 w-3 shrink-0 text-[#1b5e9e]" aria-hidden="true" />
               <span>Earth entry</span>
             </Link>
           )}
