@@ -5,18 +5,19 @@ import { EventQueryParamsSchema, mapRawEventRow } from "../event-dto.ts";
 describe("Events query parameter validation & DTO mapping", () => {
   it("validates and normalizes valid query params", () => {
     const parsed = EventQueryParamsSchema.safeParse({
-      category: "diplomacy",
-      epistemicStatus: "unverified_report",
+      category: "disaster",
+      epistemicStatus: "verified_fact",
       country: "fra",
       days: "7",
-      limit: "25",
+      limit: "500",
     });
 
     assert.equal(parsed.success, true);
     if (!parsed.success) return;
+    assert.equal(parsed.data.category, "disaster");
     assert.equal(parsed.data.country, "FRA");
     assert.equal(parsed.data.days, 7);
-    assert.equal(parsed.data.limit, 25);
+    assert.equal(parsed.data.limit, 500);
     assert.equal(parsed.data.offset, 0);
   });
 

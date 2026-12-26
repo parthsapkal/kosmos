@@ -200,3 +200,33 @@ export const OWID_ENERGY_SOURCE_RECORD: SourceSeedRecord = {
     "Primary energy supply datasets compiled by Our World in Data from the Energy Institute Statistical Review and EIA.",
   reliability_tier: "academic_ngo",
 };
+
+export const USGS_EARTHQUAKE_SOURCE_RECORD: SourceSeedRecord = {
+  name: "USGS Earthquake Hazards",
+  organization: "U.S. Geological Survey",
+  base_url: "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_week.geojson",
+  license_type: "Public Domain",
+  attribution_text:
+    "Official real-time M4.5+ seismic event feed from the U.S. Geological Survey Earthquake Hazards Program.",
+  reliability_tier: "primary_official",
+};
+
+export const NASA_EONET_SOURCE_RECORD: SourceSeedRecord = {
+  name: "NASA EONET",
+  organization: "NASA Earth Observatory",
+  base_url: "https://eonet.gsfc.nasa.gov/api/v3/events",
+  license_type: "Public Domain / Open Data",
+  attribution_text:
+    "Official NASA Earth Observatory Natural Event Tracker (EONET v3) telemetry for severe storms, volcanoes, and major wildfires.",
+  reliability_tier: "primary_official",
+};
+
+export const GDACS_ALERT_SOURCE_RECORD: SourceSeedRecord = {
+  name: "GDACS Alerts",
+  organization: "United Nations & European Commission (GDACS)",
+  base_url: "https://www.gdacs.org/xml/rss.xml",
+  license_type: "Public Domain",
+  attribution_text:
+    "Joint UN & European Commission Global Disaster Alert and Coordination System (GDACS) humanitarian impact notifications.",
+  reliability_tier: "multilateral",
+};

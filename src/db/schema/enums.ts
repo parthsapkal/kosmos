@@ -15,6 +15,8 @@ export const eventCategoryEnum = pgEnum("event_category", [
   "energy_resource",
   "security",
   "governance",
+  "disaster",
+  "humanitarian",
 ]);
 
 export const epistemicStatusEnum = pgEnum("epistemic_status", [

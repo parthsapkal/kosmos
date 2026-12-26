@@ -82,6 +82,7 @@ function buildGraticuleGeoJson(): GeoJSON.FeatureCollection {
 export const TACTICAL_CHARCOAL_STYLE: StyleSpecification = {
   version: 8,
   name: "KOSMOS Tactical Grid",
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
   sources: {
     graticule: {
       type: "geojson",
@@ -164,6 +165,7 @@ export const TACTICAL_CHARCOAL_STYLE: StyleSpecification = {
 export const PHYSICAL_TERRAIN_STYLE: StyleSpecification = {
   version: 8,
   name: "KOSMOS Physical Terrain",
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
   sources: {
     satellite: {
       type: "raster",

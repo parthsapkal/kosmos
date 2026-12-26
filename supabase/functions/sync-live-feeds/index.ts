@@ -12,7 +12,9 @@ type EventCategory =
   | "energy_resource"
   | "election"
   | "security"
-  | "governance";
+  | "governance"
+  | "disaster"
+  | "humanitarian";
 
 interface NormalizedFeedItem {
   externalId: string;
@@ -28,9 +30,9 @@ interface NormalizedFeedItem {
   lat: number | null;
   lng: number | null;
   locationName: string | null;
-  locationPrecision: "city" | "country" | null;
+  locationPrecision: "exact" | "city" | "country" | null;
   category: EventCategory;
-  epistemicStatus: "unverified_report" | "corroborated_report";
+  epistemicStatus: "verified_fact" | "unverified_report" | "corroborated_report";
   countryIso3s: string[];
 }
 
@@ -40,7 +42,7 @@ interface SourceSeedRecord {
   base_url: string;
   license_type: string;
   attribution_text: string;
-  reliability_tier: "news_aggregator" | "multilateral";
+  reliability_tier: "primary_official" | "news_aggregator" | "multilateral";
 }
 
 const GDELT_LAST_UPDATE_URL =
@@ -65,6 +67,37 @@ const UN_NEWS_SOURCE: SourceSeedRecord = {
   license_type: "UN Open Data / Attribution",
   attribution_text:
     "Official United Nations News dispatches preserving original UN story links and publication timestamps.",
+  reliability_tier: "multilateral",
+};
+
+const USGS_SOURCE: SourceSeedRecord = {
+  name: "USGS Earthquake Hazards",
+  organization: "U.S. Geological Survey",
+  base_url:
+    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_week.geojson",
+  license_type: "Public Domain",
+  attribution_text:
+    "Official real-time M4.5+ seismic event feed from the U.S. Geological Survey Earthquake Hazards Program.",
+  reliability_tier: "primary_official",
+};
+
+const NASA_EONET_SOURCE: SourceSeedRecord = {
+  name: "NASA EONET",
+  organization: "NASA Earth Observatory",
+  base_url: "https://eonet.gsfc.nasa.gov/api/v3/events",
+  license_type: "Public Domain / Open Data",
+  attribution_text:
+    "Official NASA Earth Observatory Natural Event Tracker (EONET v3) telemetry for severe storms, volcanoes, and major wildfires.",
+  reliability_tier: "primary_official",
+};
+
+const GDACS_SOURCE: SourceSeedRecord = {
+  name: "GDACS Alerts",
+  organization: "United Nations & European Commission (GDACS)",
+  base_url: "https://www.gdacs.org/xml/rss.xml",
+  license_type: "Public Domain",
+  attribution_text:
+    "Joint UN & European Commission Global Disaster Alert and Coordination System (GDACS) humanitarian impact notifications.",
   reliability_tier: "multilateral",
 };
 
@@ -671,6 +704,308 @@ async function fetchUnNewsItems(
   return results;
 }
 
+function matchCountries(
+  text: string,
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>
+): string[] {
+  const matched = new Set<string>();
+  for (const entry of matchers) {
+    if (entry.patterns.some((p) => p.test(text))) {
+      matched.add(entry.iso3);
+    }
+  }
+  return Array.from(matched);
+}
+
+async function fetchUsgsItems(
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>,
+  maxRecords = 40
+): Promise<NormalizedFeedItem[]> {
+  const res = await fetch(
+    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_week.geojson",
+    {
+      headers: { Accept: "application/json", "User-Agent": "KOSMOS-Geopolitics/1.0" },
+      signal: AbortSignal.timeout(12000),
+    }
+  );
+  if (!res.ok) throw new Error(`USGS HTTP ${res.status}`);
+  const payload = (await res.json()) as {
+    features?: Array<{
+      id?: string;
+      properties?: Record<string, unknown>;
+      geometry?: { coordinates?: unknown[] };
+    }>;
+  };
+  const retrievedAt = new Date();
+  const results: NormalizedFeedItem[] = [];
+
+  for (const raw of payload.features ?? []) {
+    if (results.length >= maxRecords) break;
+    const props = raw.properties;
+    const coords = raw.geometry?.coordinates;
+    if (!props || !Array.isArray(coords) || coords.length < 2) continue;
+
+    const lng = Number(coords[0]);
+    const lat = Number(coords[1]);
+    const depthKm = coords.length >= 3 ? Number(coords[2]) : null;
+    const mag = Number(props.mag);
+    const timeMs = Number(props.time);
+    if (
+      !Number.isFinite(lng) ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(mag) ||
+      !Number.isFinite(timeMs)
+    ) {
+      continue;
+    }
+
+    let canonicalUrl: string;
+    try {
+      canonicalUrl = canonicalizeArticleUrl(String(props.url ?? ""));
+    } catch {
+      continue;
+    }
+
+    const occurredAt = new Date(timeMs);
+    if (Number.isNaN(occurredAt.getTime())) continue;
+    const place =
+      typeof props.place === "string" && props.place.trim()
+        ? props.place.trim()
+        : "Global seismic zone";
+    const title =
+      typeof props.title === "string" && props.title.trim()
+        ? props.title.trim()
+        : `M ${mag.toFixed(1)} Earthquake — ${place}`;
+    const externalKey = `usgs-eq:${String(raw.id ?? createHash("sha256").update(canonicalUrl).digest("hex").slice(0, 16))}`;
+    const depthText =
+      depthKm !== null && Number.isFinite(depthKm)
+        ? ` at ${depthKm.toFixed(1)} km depth`
+        : "";
+    const sig = Number.isFinite(Number(props.sig)) ? Number(props.sig) : null;
+    const status = typeof props.status === "string" ? props.status : "reviewed";
+    const tsunamiNote =
+      Number(props.tsunami) === 1 ? " Tsunami alert issued." : "";
+
+    results.push({
+      externalId: externalKey,
+      externalItemId: externalKey,
+      title: title.slice(0, 500),
+      summary: `Magnitude ${mag.toFixed(1)} earthquake recorded${depthText} near ${place}. USGS telemetry status: ${status}${sig !== null ? ` (significance ${sig})` : ""}.${tsunamiNote}`.slice(0, 320),
+      originalUrl: canonicalUrl,
+      publisherDomain: "earthquake.usgs.gov",
+      language: "English",
+      occurredAt,
+      publishedAt: occurredAt,
+      fetchedAt: retrievedAt,
+      lat,
+      lng,
+      locationName: place.slice(0, 200),
+      locationPrecision: "exact",
+      category: "disaster",
+      epistemicStatus: "verified_fact",
+      countryIso3s: matchCountries(place, matchers),
+    });
+  }
+
+  return results;
+}
+
+async function fetchNasaEonetItems(
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>,
+  maxRecords = 20
+): Promise<NormalizedFeedItem[]> {
+  const res = await fetch(
+    "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=40",
+    {
+      headers: { Accept: "application/json", "User-Agent": "KOSMOS-Geopolitics/1.0" },
+      signal: AbortSignal.timeout(12000),
+    }
+  );
+  if (!res.ok) throw new Error(`NASA EONET HTTP ${res.status}`);
+  const payload = (await res.json()) as {
+    events?: Array<{
+      id?: string;
+      title?: string;
+      description?: string | null;
+      link?: string;
+      categories?: Array<{ title?: string }>;
+      sources?: Array<{ url?: string }>;
+      geometry?: Array<{
+        date?: string;
+        type?: string;
+        coordinates?: unknown[];
+        magnitudeValue?: number;
+        magnitudeUnit?: string;
+      }>;
+    }>;
+  };
+  const retrievedAt = new Date();
+  const results: NormalizedFeedItem[] = [];
+
+  for (const evt of payload.events ?? []) {
+    if (results.length >= maxRecords) break;
+    const title = String(evt.title ?? "").trim();
+    const id = String(evt.id ?? "").trim();
+    if (!title || !id || /prescribed\s+fire|\brx\b/i.test(title)) continue;
+
+    const latestGeom = [...(evt.geometry ?? [])]
+      .reverse()
+      .find(
+        (g) =>
+          g.type === "Point" &&
+          Array.isArray(g.coordinates) &&
+          g.coordinates.length >= 2
+      );
+    if (!latestGeom || !Array.isArray(latestGeom.coordinates)) continue;
+
+    const lng = Number(latestGeom.coordinates[0]);
+    const lat = Number(latestGeom.coordinates[1]);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+
+    const occurredAt = latestGeom.date ? new Date(latestGeom.date) : retrievedAt;
+    if (Number.isNaN(occurredAt.getTime())) continue;
+
+    const urlCandidate = evt.sources?.[0]?.url ?? evt.link ?? "";
+    let canonicalUrl: string;
+    try {
+      canonicalUrl = canonicalizeArticleUrl(urlCandidate);
+    } catch {
+      continue;
+    }
+
+    const catTitle = evt.categories?.[0]?.title?.trim() ?? "Natural Hazard";
+    const magText =
+      Number.isFinite(Number(latestGeom.magnitudeValue)) &&
+      latestGeom.magnitudeUnit
+        ? ` Latest observed intensity: ${latestGeom.magnitudeValue} ${latestGeom.magnitudeUnit}.`
+        : "";
+    const desc =
+      evt.description?.trim() ||
+      `Active ${catTitle.toLowerCase()} tracked by NASA Earth Observatory Natural Event Tracker near ${lat.toFixed(1)}°, ${lng.toFixed(1)}°.`;
+
+    results.push({
+      externalId: `nasa-eonet:${id}`,
+      externalItemId: `nasa-eonet:${id}`,
+      title: title.slice(0, 500),
+      summary: `${desc}${magText}`.trim().slice(0, 320),
+      originalUrl: canonicalUrl,
+      publisherDomain: new URL(canonicalUrl).hostname.replace(/^www\./i, ""),
+      language: "English",
+      occurredAt,
+      publishedAt: occurredAt,
+      fetchedAt: retrievedAt,
+      lat,
+      lng,
+      locationName: title.slice(0, 180),
+      locationPrecision: "exact",
+      category: "disaster",
+      epistemicStatus: "verified_fact",
+      countryIso3s: matchCountries(title, matchers),
+    });
+  }
+
+  return results;
+}
+
+async function fetchGdacsItems(
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>,
+  maxRecords = 35
+): Promise<NormalizedFeedItem[]> {
+  const res = await fetch("https://www.gdacs.org/xml/rss.xml", {
+    headers: {
+      Accept: "application/rss+xml, application/xml, text/xml",
+      "User-Agent": "KOSMOS-Geopolitics/1.0",
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`GDACS RSS HTTP ${res.status}`);
+  const xml = await res.text();
+  const retrievedAt = new Date();
+  const results: NormalizedFeedItem[] = [];
+
+  for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    if (results.length >= maxRecords) break;
+    const block = match[1];
+    const title = extractXmlTag(block, "title");
+    const rawLink = extractXmlTag(block, "link");
+    const rawPubDate =
+      extractXmlTag(block, "gdacs:fromdate") ?? extractXmlTag(block, "pubDate");
+    const description = extractXmlTag(block, "description");
+    const countryName = extractXmlTag(block, "gdacs:country");
+    const alertLevel = extractXmlTag(block, "gdacs:alertlevel") ?? "";
+    const eventType = extractXmlTag(block, "gdacs:eventtype") ?? "";
+    const eventIdTag = extractXmlTag(block, "gdacs:eventid");
+
+    let lat: number | null = extractXmlTag(block, "geo:lat")
+      ? Number(extractXmlTag(block, "geo:lat"))
+      : null;
+    let lng: number | null = extractXmlTag(block, "geo:long")
+      ? Number(extractXmlTag(block, "geo:long"))
+      : null;
+    const georssPoint = extractXmlTag(block, "georss:point");
+    if ((lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) && georssPoint) {
+      const parts = georssPoint.trim().split(/\s+/);
+      if (parts.length >= 2) {
+        lat = Number(parts[0]);
+        lng = Number(parts[1]);
+      }
+    }
+    if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      lat = null;
+      lng = null;
+    }
+
+    if (!title || !rawLink || !rawPubDate) continue;
+    let canonicalUrl: string;
+    try {
+      canonicalUrl = canonicalizeArticleUrl(rawLink);
+    } catch {
+      continue;
+    }
+    const occurredAt = new Date(rawPubDate);
+    if (Number.isNaN(occurredAt.getTime())) continue;
+
+    const hash = createHash("sha256").update(canonicalUrl).digest("hex");
+    const externalKey =
+      eventType && eventIdTag
+        ? `gdacs:${eventType.toLowerCase()}-${eventIdTag}`
+        : `gdacs:${hash.slice(0, 28)}`;
+    const isHumanitarian =
+      /red|orange/i.test(alertLevel) ||
+      /^(FL|TC|DR)$/i.test(eventType) ||
+      /\b(affected|million|displaced|humanitarian|casualt)\b/i.test(
+        `${title} ${description ?? ""}`
+      );
+
+    results.push({
+      externalId: externalKey,
+      externalItemId: externalKey,
+      title: title.slice(0, 500),
+      summary: description
+        ? `${description.slice(0, 280)}${description.length > 280 ? "..." : ""}`
+        : `${title}. UN & European Commission GDACS alert.`,
+      originalUrl: canonicalUrl,
+      publisherDomain: "gdacs.org",
+      language: "English",
+      occurredAt,
+      publishedAt: occurredAt,
+      fetchedAt: retrievedAt,
+      lat,
+      lng,
+      locationName: countryName ?? null,
+      locationPrecision: lat !== null && lng !== null ? "exact" : "country",
+      category: isHumanitarian ? "humanitarian" : "disaster",
+      epistemicStatus: "corroborated_report",
+      countryIso3s: matchCountries(
+        [countryName, title].filter(Boolean).join(" "),
+        matchers
+      ),
+    });
+  }
+
+  return results;
+}
+
 async function verifyCronToken(presented: string | null): Promise<boolean> {
   if (!presented) return false;
   const dbUrl = Deno.env.get("SUPABASE_DB_URL");
@@ -894,25 +1229,64 @@ Deno.serve(async (req: Request) => {
     };
   };
 
-  const feeds = [];
+  const feeds: Array<{
+    sourceName: string;
+    fetched: number;
+    inserted: number;
+    duplicates: number;
+    failed: number;
+  }> = [];
   const errors: string[] = [];
 
-  try {
-    const gdeltItems = await fetchGdeltV2Items(validIso3Set, 25);
-    feeds.push(await persistBatch(GDELT_V2_SOURCE, gdeltItems));
-  } catch (err) {
-    errors.push(
-      `GDELT v2: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+  const feedRuns: Array<{
+    label: string;
+    source: SourceSeedRecord;
+    promise: Promise<NormalizedFeedItem[]>;
+  }> = [
+    {
+      label: "GDELT v2",
+      source: GDELT_V2_SOURCE,
+      promise: fetchGdeltV2Items(validIso3Set, 45),
+    },
+    {
+      label: "UN News",
+      source: UN_NEWS_SOURCE,
+      promise: fetchUnNewsItems(matchers, 25),
+    },
+    {
+      label: "USGS Earthquakes",
+      source: USGS_SOURCE,
+      promise: fetchUsgsItems(matchers, 40),
+    },
+    {
+      label: "NASA EONET",
+      source: NASA_EONET_SOURCE,
+      promise: fetchNasaEonetItems(matchers, 20),
+    },
+    {
+      label: "GDACS Alerts",
+      source: GDACS_SOURCE,
+      promise: fetchGdacsItems(matchers, 35),
+    },
+  ];
 
-  try {
-    const unItems = await fetchUnNewsItems(matchers, 15);
-    feeds.push(await persistBatch(UN_NEWS_SOURCE, unItems));
-  } catch (err) {
-    errors.push(
-      `UN News: ${err instanceof Error ? err.message : String(err)}`
-    );
+  const settled = await Promise.allSettled(feedRuns.map((r) => r.promise));
+  for (let i = 0; i < settled.length; i++) {
+    const run = feedRuns[i];
+    const outcome = settled[i];
+    if (outcome.status === "fulfilled") {
+      try {
+        feeds.push(await persistBatch(run.source, outcome.value));
+      } catch (err) {
+        errors.push(
+          `${run.label} persist: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    } else {
+      errors.push(
+        `${run.label}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`
+      );
+    }
   }
 
   // Enrich any legacy GDELT v2 rows that still carry boilerplate CAMEO summaries

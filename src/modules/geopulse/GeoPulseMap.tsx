@@ -3,6 +3,7 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AttributionControl,
+  type GeoJSONSource,
   Map as MapLibreMap,
   Marker,
   NavigationControl,
@@ -17,17 +18,21 @@ import {
   ArrowUpRight,
   Clock,
   Compass,
+  Flame,
   FlaskConical,
   Globe2,
   Layers,
   MapPin,
+  Network,
   Radio,
+  RefreshCw,
   RotateCcw,
+  Search,
   X,
 } from "lucide-react";
 import { EpistemicBadge } from "@/components/ui/EpistemicBadge";
 import { SourceAttribution } from "@/components/ui/SourceAttribution";
-import { EVENT_CATEGORIES, getCategoryMeta } from "@/lib/data/event-categories";
+import { EVENT_CATEGORIES } from "@/lib/data/event-categories";
 import { PHASE1_PREVIEW_MARKERS } from "@/lib/data/platform-data";
 import {
   COUNTRY_FILL_COLOR_EXPRESSION,
@@ -38,7 +43,19 @@ import {
   type MapThemeId,
 } from "@/lib/geo/map-styles";
 import type { CountrySummaryDto, EventRecordDto } from "@/lib/queries/events";
-import type { EventCategory, PreviewSignalMarker } from "@/types/kosmos";
+import type {
+  EpistemicStatus,
+  EventCategory,
+  PreviewSignalMarker,
+} from "@/types/kosmos";
+import {
+  buildEventNodesGeoJson,
+  buildSelectedEventArcsGeoJson,
+  CLUSTERED_EVENTS_SOURCE_ID,
+  EVENT_INTERACTIVE_LAYERS,
+  syncLiveEventMapLayers,
+  type LiveEventLayerSyncOptions,
+} from "./geopulse-layers";
 
 interface CountryFeatureInfo {
   iso3: string;
@@ -168,7 +185,16 @@ export function GeoPulseMap({
 
   const [theme, setTheme] = useState<MapThemeId>("physical-terrain");
   const [categoryFilter, setCategoryFilter] = useState<EventCategory | "">("");
+  const [epistemicFilter, setEpistemicFilter] = useState<EpistemicStatus | "">(
+    ""
+  );
   const [daysFilter, setDaysFilter] = useState<string>("");
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [refreshTick, setRefreshTick] = useState<number>(0);
+
+  const [clusterEnabled, setClusterEnabled] = useState(true);
+  const [heatmapEnabled, setHeatmapEnabled] = useState(false);
   const [showSimulatedNodes, setShowSimulatedNodes] = useState(false);
   const [showModuleDock, setShowModuleDock] = useState(false);
 
@@ -197,16 +223,68 @@ export function GeoPulseMap({
     return map;
   }, [countriesList]);
 
-  const queryKey = `${categoryFilter}:${daysFilter}`;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearchQuery(searchInput.trim());
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const nodesBundle = useMemo(
+    () => buildEventNodesGeoJson(events, countryByIso3),
+    [events, countryByIso3]
+  );
+
+  const arcsGeoJson = useMemo(
+    () =>
+      buildSelectedEventArcsGeoJson(
+        selectedEvent,
+        nodesBundle.coordById,
+        countryByIso3
+      ),
+    [selectedEvent, nodesBundle.coordById, countryByIso3]
+  );
+
+  const eventsByIdRef = useRef<Map<string, EventRecordDto>>(new Map());
+  const coordByIdRef = useRef<Map<string, [number, number]>>(new Map());
+  const layerSyncOptionsRef = useRef<LiveEventLayerSyncOptions>({
+    nodesGeoJson: nodesBundle.featureCollection,
+    arcsGeoJson,
+    clusterEnabled,
+    heatmapEnabled,
+    selectedEventId: selectedEvent?.id ?? null,
+  });
+
+  useEffect(() => {
+    eventsByIdRef.current = nodesBundle.eventsById;
+    coordByIdRef.current = nodesBundle.coordById;
+    layerSyncOptionsRef.current = {
+      nodesGeoJson: nodesBundle.featureCollection,
+      arcsGeoJson,
+      clusterEnabled,
+      heatmapEnabled,
+      selectedEventId: selectedEvent?.id ?? null,
+    };
+  }, [
+    nodesBundle,
+    arcsGeoJson,
+    clusterEnabled,
+    heatmapEnabled,
+    selectedEvent,
+  ]);
+
+  const queryKey = `${categoryFilter}:${epistemicFilter}:${daysFilter}:${searchQuery}:${refreshTick}`;
   const dataLoading = loadedQueryKey !== queryKey;
 
   useEffect(() => {
     let cancelled = false;
 
     const params = new URLSearchParams();
-    params.set("limit", "100");
+    params.set("limit", "500");
     if (categoryFilter) params.set("category", categoryFilter);
+    if (epistemicFilter) params.set("epistemicStatus", epistemicFilter);
     if (daysFilter) params.set("days", daysFilter);
+    if (searchQuery) params.set("q", searchQuery);
 
     Promise.all([
       fetch(`/api/events?${params.toString()}`).then((r) =>
@@ -236,7 +314,14 @@ export function GeoPulseMap({
     return () => {
       cancelled = true;
     };
-  }, [categoryFilter, daysFilter, queryKey]);
+  }, [
+    categoryFilter,
+    epistemicFilter,
+    daysFilter,
+    searchQuery,
+    refreshTick,
+    queryKey,
+  ]);
 
   // Initialize MapLibre GL map once
   useEffect(() => {
@@ -278,7 +363,64 @@ export function GeoPulseMap({
 
     map.on("style.load", () => {
       ensureInteractiveCountryOverlay(map);
+      syncLiveEventMapLayers(map, layerSyncOptionsRef.current);
     });
+
+    for (const layerId of EVENT_INTERACTIVE_LAYERS) {
+      map.on("mouseenter", layerId, () => {
+        map.getCanvas().style.cursor = "pointer";
+      });
+      map.on("mouseleave", layerId, () => {
+        map.getCanvas().style.cursor = "";
+      });
+    }
+
+    map.on("click", "live-clusters", async (e: MapLayerMouseEvent) => {
+      const feature = e.features?.[0];
+      if (!feature) return;
+      const clusterId = feature.properties?.cluster_id;
+      const source = map.getSource(CLUSTERED_EVENTS_SOURCE_ID) as
+        | GeoJSONSource
+        | undefined;
+      if (typeof clusterId !== "number" || !source) return;
+      try {
+        const expansionZoom = await source.getClusterExpansionZoom(clusterId);
+        const coords = (feature.geometry as GeoJSON.Point).coordinates as [
+          number,
+          number,
+        ];
+        map.easeTo({
+          center: coords,
+          zoom: Math.min(expansionZoom + 0.35, 7.5),
+          duration: 550,
+        });
+      } catch {
+        // Ignore transient cluster expansion error
+      }
+    });
+
+    const handleSelectPointLayer = (e: MapLayerMouseEvent) => {
+      const feature = e.features?.[0];
+      const evtId = feature?.properties?.id;
+      if (typeof evtId !== "string") return;
+      const evt = eventsByIdRef.current.get(evtId);
+      if (!evt) return;
+      setSelectedCountry(null);
+      setSelectedSimNode(null);
+      setSelectedEvent(evt);
+      const coords = coordByIdRef.current.get(evtId) ?? [
+        e.lngLat.lng,
+        e.lngLat.lat,
+      ];
+      map.flyTo({
+        center: coords,
+        zoom: Math.max(map.getZoom(), 3.8),
+        duration: 800,
+      });
+    };
+
+    map.on("click", "live-unclustered-points", handleSelectPointLayer);
+    map.on("click", "live-events-raw-circles", handleSelectPointLayer);
 
     map.on("mousemove", "country-fills", (e: MapLayerMouseEvent) => {
       if (!e.features || e.features.length === 0) return;
@@ -317,6 +459,16 @@ export function GeoPulseMap({
     });
 
     map.on("click", "country-fills", (e: MapLayerMouseEvent) => {
+      const existingLayers = EVENT_INTERACTIVE_LAYERS.filter((id) =>
+        Boolean(map.getLayer(id))
+      );
+      if (existingLayers.length > 0) {
+        const hitEventFeatures = map.queryRenderedFeatures(e.point, {
+          layers: existingLayers,
+        });
+        if (hitEventFeatures.length > 0) return;
+      }
+
       if (!e.features || e.features.length === 0) return;
       const info = extractCountryProps(
         e.features[0].properties as Record<string, string> | undefined
@@ -417,7 +569,27 @@ export function GeoPulseMap({
     }
   }, [mapReady, initialCountryParam, initialEventParam, events, countryByIso3]);
 
-  // Synchronize live geocoded markers OR optional simulated preview markers
+  // Synchronize WebGL clustered/heatmap/arc layers when nodes or visibility change
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    syncLiveEventMapLayers(map, {
+      nodesGeoJson: nodesBundle.featureCollection,
+      arcsGeoJson,
+      clusterEnabled,
+      heatmapEnabled,
+      selectedEventId: selectedEvent?.id ?? null,
+    });
+  }, [
+    mapReady,
+    nodesBundle.featureCollection,
+    arcsGeoJson,
+    clusterEnabled,
+    heatmapEnabled,
+    selectedEvent,
+  ]);
+
+  // Render optional simulated preview DOM markers when toggled on
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -426,72 +598,6 @@ export function GeoPulseMap({
       m.remove();
     }
     markerInstancesRef.current = [];
-
-    const seenCoords = new Map<string, number>();
-
-    for (const evt of events) {
-      let baseLng = evt.lng;
-      let baseLat = evt.lat;
-
-      if (baseLat === null || baseLng === null) {
-        const linkedCountry = evt.countries
-          .map((c) => countryByIso3.get(c.iso3))
-          .find((c): c is CountrySummaryDto => Boolean(c));
-        if (!linkedCountry) continue;
-        baseLng = linkedCountry.centroidLng;
-        baseLat = linkedCountry.centroidLat;
-      }
-
-      // Apply a tiny deterministic spiral offset when multiple stories share a city/centroid
-      const coordKey = `${baseLng.toFixed(2)},${baseLat.toFixed(2)}`;
-      const stackIdx = seenCoords.get(coordKey) ?? 0;
-      seenCoords.set(coordKey, stackIdx + 1);
-      const angle = stackIdx * 1.45;
-      const offsetRadius = stackIdx === 0 ? 0 : 0.45 + stackIdx * 0.18;
-      const pinLng = baseLng + Math.cos(angle) * offsetRadius;
-      const pinLat = Math.max(
-        -82,
-        Math.min(82, baseLat + Math.sin(angle) * offsetRadius * 0.7)
-      );
-
-      const catMeta = getCategoryMeta(evt.category);
-      const el = document.createElement("button");
-      el.type = "button";
-      el.setAttribute("aria-label", evt.title);
-      el.className =
-        "group relative flex h-5 w-5 items-center justify-center rounded-full focus:outline-none";
-
-      const ring = document.createElement("span");
-      ring.className =
-        "kosmos-pulse-ring absolute h-5 w-5 rounded-full border";
-      ring.style.borderColor = catMeta.colorHex;
-      ring.style.backgroundColor = `${catMeta.colorHex}26`;
-
-      const dot = document.createElement("span");
-      dot.className =
-        "relative h-2.5 w-2.5 rounded-full ring-2 ring-white/80 transition-transform duration-200 group-hover:scale-125";
-      dot.style.backgroundColor = catMeta.colorHex;
-
-      el.appendChild(ring);
-      el.appendChild(dot);
-
-      el.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        setSelectedCountry(null);
-        setSelectedSimNode(null);
-        setSelectedEvent(evt);
-        map.flyTo({
-          center: [pinLng, pinLat],
-          zoom: Math.max(map.getZoom(), 4),
-          duration: 850,
-        });
-      });
-
-      const marker = new Marker({ element: el })
-        .setLngLat([pinLng, pinLat])
-        .addTo(map);
-      markerInstancesRef.current.push(marker);
-    }
 
     if (showSimulatedNodes) {
       for (const item of PHASE1_PREVIEW_MARKERS) {
@@ -529,7 +635,7 @@ export function GeoPulseMap({
         markerInstancesRef.current.push(marker);
       }
     }
-  }, [mapReady, events, showSimulatedNodes, countryByIso3]);
+  }, [mapReady, showSimulatedNodes]);
 
   const handleThemeChange = (nextTheme: MapThemeId) => {
     setTheme(nextTheme);
@@ -627,9 +733,9 @@ export function GeoPulseMap({
         <div
           className={`${
             entryConcealed ? "pointer-events-none" : "pointer-events-auto"
-          } inline-flex flex-wrap items-center gap-1.5 rounded-full border border-white/50 bg-white/85 px-2.5 py-1.5 text-slate-800 shadow-lg backdrop-blur-xl`}
+          } inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/50 bg-white/88 px-2.5 py-1.5 text-slate-800 shadow-lg backdrop-blur-xl sm:rounded-full`}
         >
-          <label className="inline-flex items-center gap-1.5 pl-1.5 text-[11px] font-medium text-slate-600">
+          <label className="inline-flex items-center gap-1.5 pl-1 text-[11px] font-medium text-slate-600">
             <Layers className="h-3.5 w-3.5 text-[#1b5e9e]" aria-hidden="true" />
             <select
               aria-label="Map visual style"
@@ -646,6 +752,35 @@ export function GeoPulseMap({
           </label>
 
           <span className="hidden h-4 w-px bg-slate-300/70 sm:inline-block" />
+
+          {/* Keyword search */}
+          <div className="relative inline-flex items-center">
+            <Search
+              className="pointer-events-none absolute left-2.5 h-3 w-3 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search nodes..."
+              aria-label="Search map event nodes"
+              className="w-32 rounded-full bg-slate-100/90 py-1 pl-7 pr-6 text-[11px] text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#1b5e9e]/40 sm:w-36"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setSearchQuery("");
+                }}
+                aria-label="Clear node search"
+                className="absolute right-1.5 rounded-full p-0.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-2.5 w-2.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
 
           {/* Live event filters */}
           <select
@@ -665,6 +800,20 @@ export function GeoPulseMap({
           </select>
 
           <select
+            aria-label="Filter map events by verification tier"
+            value={epistemicFilter}
+            onChange={(e) =>
+              setEpistemicFilter(e.target.value as EpistemicStatus | "")
+            }
+            className="rounded-full bg-slate-100/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-200/70 focus:outline-none"
+          >
+            <option value="">All confidence</option>
+            <option value="verified_fact">Verified telemetry</option>
+            <option value="corroborated_report">Corroborated</option>
+            <option value="unverified_report">Unverified report</option>
+          </select>
+
+          <select
             aria-label="Filter map events by time window"
             value={daysFilter}
             onChange={(e) => setDaysFilter(e.target.value)}
@@ -675,6 +824,36 @@ export function GeoPulseMap({
             <option value="7">Past 7 days</option>
             <option value="30">Past 30 days</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setClusterEnabled((prev) => !prev)}
+            aria-pressed={clusterEnabled}
+            title="Toggle smart node clustering"
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              clusterEnabled
+                ? "bg-[#1b5e9e]/12 text-[#1b5e9e]"
+                : "bg-slate-100/90 text-slate-600 hover:bg-slate-200/70"
+            }`}
+          >
+            <Network className="h-3 w-3" aria-hidden="true" />
+            Clusters
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHeatmapEnabled((prev) => !prev)}
+            aria-pressed={heatmapEnabled}
+            title="Toggle signal density heatmap"
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              heatmapEnabled
+                ? "bg-orange-100 text-orange-800"
+                : "bg-slate-100/90 text-slate-600 hover:bg-slate-200/70"
+            }`}
+          >
+            <Flame className="h-3 w-3" aria-hidden="true" />
+            Heatmap
+          </button>
 
           <select
             aria-label="Fly to featured region"
@@ -707,6 +886,19 @@ export function GeoPulseMap({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setRefreshTick((prev) => prev + 1)}
+            title="Refresh live event nodes"
+            aria-label="Refresh live event nodes"
+            className="inline-flex items-center justify-center rounded-full bg-slate-100/90 p-1.5 text-slate-600 transition-colors hover:bg-slate-200/80 hover:text-slate-900"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${dataLoading ? "animate-spin text-[#1b5e9e]" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
 
           <button
             type="button"
@@ -925,6 +1117,44 @@ export function GeoPulseMap({
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
               {selectedEvent.summary}
             </p>
+            {selectedEvent.countries.length > 0 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {selectedEvent.countries.map((c) => (
+                  <button
+                    key={`${c.iso3}-${c.role}`}
+                    type="button"
+                    onClick={() => {
+                      const info = countryByIso3.get(c.iso3);
+                      if (!info) return;
+                      setSelectedEvent(null);
+                      setSelectedCountry({
+                        iso3: info.iso3,
+                        name: info.name,
+                        region: info.region,
+                        subregion: info.subregion ?? undefined,
+                        lngLat: [info.centroidLng, info.centroidLat],
+                      });
+                      mapRef.current?.flyTo({
+                        center: [info.centroidLng, info.centroidLat],
+                        zoom: 3.4,
+                        duration: 750,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#1b5e9e] transition-colors hover:bg-sky-100"
+                  >
+                    <span>{c.name}</span>
+                    <span className="text-[10px] text-sky-600">{c.iso3}</span>
+                  </button>
+                ))}
+                {arcsGeoJson.features.some(
+                  (f) => f.properties?.kind === "arc"
+                ) ? (
+                  <span className="text-[10px] text-sky-700">
+                    · Actor arcs highlighted
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1">
@@ -1001,8 +1231,10 @@ export function GeoPulseMap({
             />
             <span>
               {dataLoading
-                ? "Syncing live events..."
-                : `${totalEvents} live events`}
+                ? "Syncing live nodes..."
+                : events.length < totalEvents
+                  ? `${events.length} of ${totalEvents} nodes`
+                  : `${totalEvents} live nodes`}
             </span>
           </div>
 

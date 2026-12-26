@@ -11,7 +11,9 @@ export type EventCategory =
   | "economy_trade"
   | "energy_resource"
   | "security"
-  | "governance";
+  | "governance"
+  | "disaster"
+  | "humanitarian";
 
 export type RelationshipDomain =
   | "alliance"

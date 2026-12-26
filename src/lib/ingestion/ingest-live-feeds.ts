@@ -1,9 +1,17 @@
 import { fetchNormalizedGdeltV2Events } from "./gdelt-v2-events.ts";
+import {
+  fetchNormalizedGdacsAlerts,
+  fetchNormalizedNasaEonetEvents,
+  fetchNormalizedUsgsEarthquakes,
+} from "./physical-crisis-feeds.ts";
 import { SupabaseIngestionRepository } from "./repository.ts";
 import {
+  GDACS_ALERT_SOURCE_RECORD,
   GDELT_V2_EVENTS_SOURCE_RECORD,
   loadCountryReferenceData,
+  NASA_EONET_SOURCE_RECORD,
   UN_NEWS_SOURCE_RECORD,
+  USGS_EARTHQUAKE_SOURCE_RECORD,
 } from "./seed-reference.ts";
 import type {
   IngestionRepository,
@@ -71,6 +79,9 @@ async function persistFeedBatch(
 export async function runLiveFeedsIngestion(options?: {
   gdeltLimit?: number;
   unNewsLimit?: number;
+  usgsLimit?: number;
+  eonetLimit?: number;
+  gdacsLimit?: number;
   repository?: IngestionRepository;
   logger?: Pick<Console, "info" | "error">;
 }): Promise<LiveFeedSummary> {
@@ -81,29 +92,45 @@ export async function runLiveFeedsIngestion(options?: {
 
   const countriesSeeded = await repo.seedCountries(ref.seeds);
 
-  const [gdeltItems, unNewsItems] = await Promise.all([
+  const [gdeltRes, unRes, usgsRes, eonetRes, gdacsRes] = await Promise.allSettled([
     fetchNormalizedGdeltV2Events({
-      maxRecords: options?.gdeltLimit ?? 25,
+      maxRecords: options?.gdeltLimit ?? 40,
       validIso3Set,
     }),
-    fetchNormalizedUnNewsItems(ref.matchers, options?.unNewsLimit ?? 15),
+    fetchNormalizedUnNewsItems(ref.matchers, options?.unNewsLimit ?? 25),
+    fetchNormalizedUsgsEarthquakes(ref.matchers, options?.usgsLimit ?? 40),
+    fetchNormalizedNasaEonetEvents(ref.matchers, options?.eonetLimit ?? 20),
+    fetchNormalizedGdacsAlerts(ref.matchers, options?.gdacsLimit ?? 35),
   ]);
 
-  const gdeltSummary = await persistFeedBatch(
-    repo,
-    GDELT_V2_EVENTS_SOURCE_RECORD,
-    gdeltItems,
-    logger
-  );
-  const unNewsSummary = await persistFeedBatch(
-    repo,
-    UN_NEWS_SOURCE_RECORD,
-    unNewsItems,
-    logger
-  );
+  const batches: Array<{
+    source: SourceSeedRecord;
+    result: PromiseSettledResult<NormalizedGdeltArticle[]>;
+  }> = [
+    { source: GDELT_V2_EVENTS_SOURCE_RECORD, result: gdeltRes },
+    { source: UN_NEWS_SOURCE_RECORD, result: unRes },
+    { source: USGS_EARTHQUAKE_SOURCE_RECORD, result: usgsRes },
+    { source: NASA_EONET_SOURCE_RECORD, result: eonetRes },
+    { source: GDACS_ALERT_SOURCE_RECORD, result: gdacsRes },
+  ];
+
+  const feeds: LiveFeedSummary["feeds"] = [];
+  for (const batch of batches) {
+    if (batch.result.status === "fulfilled") {
+      feeds.push(
+        await persistFeedBatch(repo, batch.source, batch.result.value, logger)
+      );
+    } else {
+      const msg =
+        batch.result.reason instanceof Error
+          ? batch.result.reason.message
+          : String(batch.result.reason);
+      logger.error(`[kosmos:ingest] ${batch.source.name} fetch failed: ${msg}`);
+    }
+  }
 
   return {
     countriesSeeded,
-    feeds: [gdeltSummary, unNewsSummary],
+    feeds,
   };
 }

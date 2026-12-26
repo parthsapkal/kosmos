@@ -11,6 +11,8 @@ export const EventQueryParamsSchema = z.object({
       "energy_resource",
       "security",
       "governance",
+      "disaster",
+      "humanitarian",
     ])
     .optional(),
   epistemicStatus: z
@@ -37,7 +39,7 @@ export const EventQueryParamsSchema = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(30),
+  limit: z.coerce.number().int().min(1).max(500).default(30),
   offset: z.coerce.number().int().min(0).default(0),
 });
 

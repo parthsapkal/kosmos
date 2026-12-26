@@ -50,6 +50,18 @@ export const EVENT_CATEGORIES: EventCategoryMeta[] = [
     colorHex: "#94A3B8",
     badgeClass: "border-slate-300 bg-slate-100 text-slate-800",
   },
+  {
+    id: "disaster",
+    label: "Disaster & Seismic",
+    colorHex: "#F59E0B",
+    badgeClass: "border-amber-300 bg-amber-50 text-amber-900",
+  },
+  {
+    id: "humanitarian",
+    label: "Humanitarian",
+    colorHex: "#F472B6",
+    badgeClass: "border-pink-300 bg-pink-50 text-pink-900",
+  },
 ];
 
 export function getCategoryMeta(category: EventCategory): EventCategoryMeta {

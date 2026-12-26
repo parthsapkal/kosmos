@@ -15,6 +15,11 @@ import {
   SupabaseIngestionRepository,
 } from "../repository.ts";
 import { loadCountryReferenceData } from "../seed-reference.ts";
+import {
+  parseGdacsRssXml,
+  parseNasaEonetJson,
+  parseUsgsGeoJson,
+} from "../physical-crisis-feeds.ts";
 import { parseUnNewsRssXml } from "../un-news.ts";
 import type {
   CountrySeedRecord,
@@ -356,5 +361,99 @@ describe("GDELT v2 CSV & UN News RSS adapters", () => {
     assert.equal(items[0].lat, null);
     assert.equal(items[0].lng, null);
     assert.ok(items[0].countryIso3s.includes("HTI"));
+  });
+
+  it("parses USGS M4.5+ earthquakes, NASA EONET hazards (excluding prescribed burns), and GDACS alerts", () => {
+    const now = new Date("2026-12-26T18:00:00Z");
+
+    const usgsItems = parseUsgsGeoJson(
+      {
+        features: [
+          {
+            id: "us7000test",
+            properties: {
+              mag: 5.2,
+              place: "49 km NNE of Chamba, India",
+              time: now.getTime(),
+              url: "https://earthquake.usgs.gov/earthquakes/eventpage/us7000test",
+              title: "M 5.2 - 49 km NNE of Chamba, India",
+              status: "reviewed",
+              sig: 416,
+              tsunami: 0,
+            },
+            geometry: { coordinates: [76.4055, 32.9365, 21.8] },
+          },
+        ],
+      },
+      countryRef.matchers,
+      now,
+      10
+    );
+
+    assert.equal(usgsItems.length, 1);
+    assert.equal(usgsItems[0].category, "disaster");
+    assert.equal(usgsItems[0].epistemicStatus, "verified_fact");
+    assert.ok(usgsItems[0].countryIso3s.includes("IND"));
+
+    const eonetItems = parseNasaEonetJson(
+      {
+        events: [
+          {
+            id: "EONET_99",
+            title: "Prescribed Fire Rx Texas",
+            link: "https://eonet.gsfc.nasa.gov/api/v3/events/EONET_99",
+            geometry: [{ type: "Point", coordinates: [-95, 29], date: now.toISOString() }],
+          },
+          {
+            id: "EONET_100",
+            title: "Tropical Cyclone 08P",
+            link: "https://eonet.gsfc.nasa.gov/api/v3/events/EONET_100",
+            categories: [{ title: "Severe Storms" }],
+            geometry: [
+              {
+                type: "Point",
+                coordinates: [-148.9, -15.3],
+                date: now.toISOString(),
+                magnitudeValue: 65,
+                magnitudeUnit: "kts",
+              },
+            ],
+          },
+        ],
+      },
+      countryRef.matchers,
+      now,
+      10
+    );
+
+    assert.equal(eonetItems.length, 1);
+    assert.equal(eonetItems[0].externalId, "nasa-eonet:EONET_100");
+    assert.equal(eonetItems[0].epistemicStatus, "verified_fact");
+
+    const gdacsItems = parseGdacsRssXml(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <rss version="2.0" xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#" xmlns:gdacs="http://www.gdacs.org">
+        <channel><item>
+          <title>Orange earthquake (Magnitude 5.1M) in China</title>
+          <description>Potentially affecting 20 million in 100km.</description>
+          <link>https://www.gdacs.org/report.aspx?eventtype=EQ&amp;eventid=1584449</link>
+          <pubDate>Sat, 26 Dec 2026 09:18:16 GMT</pubDate>
+          <geo:lat>29.08</geo:lat>
+          <geo:long>105.63</geo:long>
+          <gdacs:country>China</gdacs:country>
+          <gdacs:alertlevel>Orange</gdacs:alertlevel>
+          <gdacs:eventtype>EQ</gdacs:eventtype>
+          <gdacs:eventid>1584449</gdacs:eventid>
+        </item></channel>
+      </rss>`,
+      countryRef.matchers,
+      now,
+      10
+    );
+
+    assert.equal(gdacsItems.length, 1);
+    assert.equal(gdacsItems[0].category, "humanitarian");
+    assert.equal(gdacsItems[0].epistemicStatus, "corroborated_report");
+    assert.ok(gdacsItems[0].countryIso3s.includes("CHN"));
   });
 });

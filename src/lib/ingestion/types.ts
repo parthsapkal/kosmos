@@ -45,6 +45,8 @@ export const NormalizedGdeltArticleSchema = z.object({
     "energy_resource",
     "security",
     "governance",
+    "disaster",
+    "humanitarian",
   ] satisfies [EventCategory, ...EventCategory[]]),
   epistemicStatus: z.enum([
     "verified_fact",
