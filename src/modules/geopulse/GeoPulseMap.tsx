@@ -760,7 +760,7 @@ export function GeoPulseMap({
               aria-hidden="true"
             />
             <input
-              type="search"
+              type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Search nodes..."
@@ -1115,7 +1115,17 @@ export function GeoPulseMap({
               </button>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              {selectedEvent.summary}
+              {selectedEvent.summary
+                .replace(/&nbsp;/gi, " ")
+                .replace(/\u00a0/g, " ")
+                .replace(
+                  selectedEvent.locationName
+                    ? new RegExp(
+                        `\\s*\\(${selectedEvent.locationName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)\\s*$`
+                      )
+                    : /(?!)/,
+                  ""
+                )}
             </p>
             {selectedEvent.countries.length > 0 ? (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">

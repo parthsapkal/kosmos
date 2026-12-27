@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
-import { canonicalizeArticleUrl } from "./normalize.ts";
-import type { NormalizedGdeltArticle } from "./types.ts";
+import {
+  canonicalizeArticleUrl,
+  classifyGdeltTitleCategory,
+  truncateAtBoundary,
+} from "./normalize.ts";
+import { resolveHeadlineGeography } from "./location-resolver.ts";
+import type { CountryMatcherEntry } from "./seed-reference.ts";
+import type { CountrySeedRecord, NormalizedGdeltArticle } from "./types.ts";
 import type { EventCategory } from "../../types/kosmos.ts";
 
 const LAST_UPDATE_URL = "https://data.gdeltproject.org/gdeltv2/lastupdate.txt";
@@ -81,6 +87,8 @@ export function unzipSingleCsvBuffer(zipBuffer: Buffer): string {
 export interface FetchGdeltV2Options {
   maxRecords?: number;
   validIso3Set: Set<string>;
+  countryByIso3?: Map<string, CountrySeedRecord>;
+  matchers?: CountryMatcherEntry[];
   timeoutMs?: number;
 }
 
@@ -129,8 +137,13 @@ export async function fetchNormalizedGdeltV2Events(
     maxRecords
   );
 
-  // Enrich live ingested rows with public <head> title/description or lead excerpt
-  const enriched = await enrichEventsWithHeadMetadata(parsed);
+  // Enrich live ingested rows with public <head> title/description, clean text,
+  // reclassify topic, and re-anchor mismatched GDELT ActionGeo coordinates
+  const enriched = await enrichEventsWithHeadMetadata(
+    parsed,
+    options.countryByIso3,
+    options.matchers
+  );
   return enriched;
 }
 
@@ -142,6 +155,8 @@ function decodeBasicHtml(input: string): string {
     .replace(/&#(\d+);/g, (_, dec: string) =>
       String.fromCodePoint(Number.parseInt(dec, 10))
     )
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&hellip;/gi, "...")
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#0*39;|&apos;/gi, "'")
@@ -151,6 +166,7 @@ function decodeBasicHtml(input: string): string {
     .replace(/&mdash;/gi, "—")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
+    .replace(/\u00a0/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -214,6 +230,25 @@ function extractLeadParagraph(html: string): string | null {
   return null;
 }
 
+function isNoisyMetaDescription(desc: string, title: string | null): boolean {
+  if (desc.length < 48) return true;
+  if (/\b(enable javascript|cookies|subscribe to read|cloudflare)\b/i.test(desc)) {
+    return true;
+  }
+  if ((desc.match(/\|/g) ?? []).length >= 2) return true;
+  if (/\b(news columns|interviews\s*&\s*more|all latest news)\b/i.test(desc)) {
+    return true;
+  }
+  if (title) {
+    const cleanD = desc.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const cleanT = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (cleanD === cleanT || (cleanD.startsWith(cleanT) && cleanD.length - cleanT.length < 35)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractHeadMeta(htmlHead: string): {
   title: string | null;
   description: string | null;
@@ -251,12 +286,7 @@ function extractHeadMeta(htmlHead: string): {
       htmlHead
     )?.[1];
   let description = descMatch ? decodeBasicHtml(descMatch) : null;
-  if (
-    description &&
-    /\b(enable javascript|cookies|subscribe to read|cloudflare)\b/i.test(
-      description
-    )
-  ) {
+  if (description && isNoisyMetaDescription(description, title)) {
     description = null;
   }
 
@@ -267,8 +297,13 @@ function extractHeadMeta(htmlHead: string): {
   return { title, description };
 }
 
+const NON_GEOPOLITICAL_TITLE_PATTERN =
+  /\b(bank fraud|paper leak|service charges|winter tourism|sesame seeds|recalled over|pilgrimage|couple held in|celebrity|horoscope|tightrope|sci-fi|handgun ban|therapist|halfway house|hate crime|sheriff pleads|assisted suicide)\b/i;
+
 async function enrichEventsWithHeadMetadata(
-  items: NormalizedGdeltArticle[]
+  items: NormalizedGdeltArticle[],
+  countryByIso3?: Map<string, CountrySeedRecord>,
+  matchers?: CountryMatcherEntry[]
 ): Promise<NormalizedGdeltArticle[]> {
   const verified: NormalizedGdeltArticle[] = [];
   await Promise.allSettled(
@@ -291,11 +326,9 @@ async function enrichEventsWithHeadMetadata(
           const { done, value } = await reader.read();
           if (done) break;
           htmlChunk += decoder.decode(value, { stream: true });
-          if (
-            htmlChunk.includes("</head>") &&
-            /og:description|name=["']description["']/i.test(htmlChunk)
-          ) {
-            break;
+          if (htmlChunk.includes("</head>") && htmlChunk.length > 45000) {
+            const headAttempt = extractHeadMeta(htmlChunk);
+            if (headAttempt.description) break;
           }
         }
         await reader.cancel().catch(() => {});
@@ -305,11 +338,37 @@ async function enrichEventsWithHeadMetadata(
         if (title) {
           item.title = title.slice(0, 500);
         }
-        const deck =
-          description.length > 260
-            ? `${description.slice(0, 257)}...`
-            : description;
-        item.summary = item.locationName ? `${deck} (${item.locationName})` : deck;
+        if (NON_GEOPOLITICAL_TITLE_PATTERN.test(item.title)) {
+          return;
+        }
+        item.summary = truncateAtBoundary(description, 280);
+
+        const titleBasedCat = classifyGdeltTitleCategory(
+          `${item.title} ${description.slice(0, 140)}`
+        );
+        if (titleBasedCat !== "governance") {
+          item.category = titleBasedCat;
+        }
+
+        if (countryByIso3 && matchers) {
+          const resolved = resolveHeadlineGeography({
+            title: item.title,
+            description: item.summary,
+            currentLat: item.lat ?? null,
+            currentLng: item.lng ?? null,
+            currentLocationName: item.locationName ?? null,
+            currentLocationPrecision: item.locationPrecision ?? null,
+            currentCountryIso3s: item.countryIso3s,
+            countryByIso3,
+            matchers,
+          });
+          item.lat = resolved.lat;
+          item.lng = resolved.lng;
+          item.locationName = resolved.locationName;
+          item.locationPrecision = resolved.locationPrecision;
+          item.countryIso3s = resolved.countryIso3s;
+        }
+
         verified.push(item);
       } catch {
         // Skip hosts that block or fail summary extraction

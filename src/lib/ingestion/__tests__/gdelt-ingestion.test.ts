@@ -5,16 +5,18 @@ import { fetchGdeltDocArticles, GdeltFetchError } from "../gdelt.ts";
 import { parseGdeltV2CsvRows } from "../gdelt-v2-events.ts";
 import { runGdeltIngestion } from "../ingest-gdelt.ts";
 import {
-  canonicalizeArticleUrl,
-  classifyGdeltTitleCategory,
-  normalizeGdeltArticle,
-  parseGdeltSeenDate,
-} from "../normalize.ts";
-import {
   IngestionPersistenceError,
   SupabaseIngestionRepository,
 } from "../repository.ts";
 import { loadCountryReferenceData } from "../seed-reference.ts";
+import { resolveHeadlineGeography } from "../location-resolver.ts";
+import {
+  canonicalizeArticleUrl,
+  classifyGdeltTitleCategory,
+  normalizeGdeltArticle,
+  parseGdeltSeenDate,
+  truncateAtBoundary,
+} from "../normalize.ts";
 import {
   parseGdacsRssXml,
   parseNasaEonetJson,
@@ -455,5 +457,47 @@ describe("GDELT v2 CSV & UN News RSS adapters", () => {
     assert.equal(gdacsItems[0].category, "humanitarian");
     assert.equal(gdacsItems[0].epistemicStatus, "corroborated_report");
     assert.ok(gdacsItems[0].countryIso3s.includes("CHN"));
+  });
+
+  it("re-anchors mismatched GDELT ActionGeo coordinates and cleans boundary truncation", () => {
+    const countryByIso3 = new Map(countryRef.seeds.map((c) => [c.iso3, c]));
+
+    const kyivFixed = resolveHeadlineGeography({
+      title: "Russia hits Kyiv with missiles after Christmas truce ends",
+      description: "Missile strikes killed one person in Ukraine's capital.",
+      currentLat: 60.4858,
+      currentLng: 21.8067,
+      currentLocationName: "Antti, Southwest Finland, Finland",
+      currentLocationPrecision: "city",
+      currentCountryIso3s: ["FIN"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+
+    assert.equal(kyivFixed.reanchored, true);
+    assert.equal(kyivFixed.locationName, "Kyiv, Ukraine");
+    assert.ok(kyivFixed.countryIso3s.includes("UKR"));
+
+    const beirutFixed = resolveHeadlineGeography({
+      title: "Hezbollah's top military commander killed in Israeli air strike",
+      description: "The strike hit south of Beirut early Sunday.",
+      currentLat: 32,
+      currentLng: 53,
+      currentLocationName: "Iran",
+      currentLocationPrecision: "country",
+      currentCountryIso3s: ["IRN"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+
+    assert.equal(beirutFixed.reanchored, true);
+    assert.equal(beirutFixed.locationName, "Beirut, Lebanon");
+    assert.ok(beirutFixed.countryIso3s.includes("LBN"));
+
+    const clipped = truncateAtBoundary(
+      "Kuwait urged Baghdad to prevent its territory from being used as a staging ground for regional attacks.",
+      78
+    );
+    assert.equal(clipped.endsWith(" as a..."), false);
   });
 });

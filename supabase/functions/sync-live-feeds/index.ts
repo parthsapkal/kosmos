@@ -170,19 +170,22 @@ const TRACKING_PARAM_PREFIXES = [
 const NON_GEOPOLITICAL_URL_PATTERN =
   /\/(sports|nba|nfl|mlb|nhl|soccer|football|comics|food-drink|recipes|vacations|lifestyle|entertainment|celebrity|horoscope|obituaries)\/|(missing-man|nightclub|car-crash|fatal-crash|robbery|homicide|murder-trial|lottery-winner|tightrope|clint-eastwood|halfway-house|handgun-ban|chatgpt-claims|sci-fi-books|jacky-liang|hate-crime|sheriff-pleads|assisted-suicide)/i;
 
+const NON_GEOPOLITICAL_TITLE_PATTERN =
+  /\b(bank fraud|paper leak|service charges|winter tourism|sesame seeds|recalled over|pilgrimage|couple held in|celebrity|horoscope|tightrope|sci-fi|handgun ban|therapist|halfway house|hate crime|sheriff pleads|assisted suicide)\b/i;
+
 const GEOPOLITICAL_URL_HINT_PATTERN =
   /(diplom|treaty|summit|sanction|tariff|trade|election|parliament|president|minister|ceasefire|war-crime|shelling|military|border|nato|un-|united-nations|g20|brics|asean|security|conflict|nuclear|energy|oil|lng|pipeline|crisis|refugee|humanitarian|protest|coup|rail-link|rare-earth|chip-curb|export|visa|defence|defense)/i;
 
 const CATEGORY_RULES: Array<{ category: EventCategory; pattern: RegExp }> = [
   {
-    category: "conflict",
-    pattern:
-      /\b(airstrike|airstrikes|ceasefire|artillery|shelling|clashes|troops|offensive|missile|drone strike|invasion|insurgent|fighting|bombardment)\b/i,
-  },
-  {
     category: "election",
     pattern:
-      /\b(election|elections|ballot|referendum|runoff|polling|voter|voters|presidential vote|parliamentary vote)\b/i,
+      /\b(election|elections|ballot|referendum|runoff|polling|voter|voters|votes in presidential|presidential vote|parliamentary vote)\b/i,
+  },
+  {
+    category: "conflict",
+    pattern:
+      /\b(airstrike|airstrikes|air strike|ceasefire|artillery|shelling|clashes|troops|offensive|missile|drone strike|invasion|insurgent|fighting|bombardment|killed in|set ablaze)\b/i,
   },
   {
     category: "energy_resource",
@@ -202,9 +205,265 @@ const CATEGORY_RULES: Array<{ category: EventCategory; pattern: RegExp }> = [
   {
     category: "diplomacy",
     pattern:
-      /\b(summit|treaty|bilateral|ambassador|foreign minister|envoy|diplomatic|peace talks|negotiations|accord|memorandum)\b/i,
+      /\b(summit|treaty|bilateral|ambassador|foreign minister|envoy|diplomatic|peace talks|negotiations|accord|memorandum|backchannel|mediate|mediated|repatriation)\b/i,
+  },
+  {
+    category: "humanitarian",
+    pattern:
+      /\b(humanitarian|refugees|displaced|famine|aid convoy|relief operation)\b/i,
   },
 ];
+
+function truncateAtBoundary(text: string, maxLen = 280): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, maxLen);
+  const sentenceEnd = slice.lastIndexOf(". ");
+  if (sentenceEnd >= Math.floor(maxLen * 0.42)) {
+    return slice.slice(0, sentenceEnd + 1);
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  if (wordEnd >= Math.floor(maxLen * 0.5)) {
+    return `${slice.slice(0, wordEnd).replace(/[,:;–—-]+$/, "")}...`;
+  }
+  return `${slice.slice(0, maxLen - 3)}...`;
+}
+
+const CITY_GAZETTEER: Array<{
+  name: string;
+  countryName: string;
+  iso3: string;
+  lat: number;
+  lng: number;
+  pattern: RegExp;
+}> = (
+  [
+    ["Kyiv", "Ukraine", "UKR", 50.4501, 30.5234, "\\b(?:Kyiv|Kiev)\\b"],
+    ["Kharkiv", "Ukraine", "UKR", 49.9935, 36.2304],
+    ["Odesa", "Ukraine", "UKR", 46.4825, 30.7233, "\\b(?:Odesa|Odessa)\\b"],
+    ["Moscow", "Russia", "RUS", 55.7558, 37.6173],
+    ["Beirut", "Lebanon", "LBN", 33.8938, 35.5018],
+    ["Gaza", "Palestine", "PSE", 31.5017, 34.4668, "\\b(?:Gaza|Gaza City|Rafah|Khan Younis)\\b"],
+    ["Tel Aviv", "Israel", "ISR", 32.0853, 34.7818],
+    ["Jerusalem", "Israel", "ISR", 31.7683, 35.2137],
+    ["Damascus", "Syria", "SYR", 33.5138, 36.2765],
+    ["Aleppo", "Syria", "SYR", 36.2021, 37.1343],
+    ["Baghdad", "Iraq", "IRQ", 33.3152, 44.3661],
+    ["Tehran", "Iran", "IRN", 35.6892, 51.389],
+    ["Kabul", "Afghanistan", "AFG", 34.5553, 69.2075],
+    ["Dhaka", "Bangladesh", "BGD", 23.8103, 90.4125],
+    ["Benapole", "Bangladesh", "BGD", 23.048, 88.9077],
+    ["Islamabad", "Pakistan", "PAK", 33.6844, 73.0479],
+    ["Karachi", "Pakistan", "PAK", 24.8607, 67.0011],
+    ["New Delhi", "India", "IND", 28.6139, 77.209],
+    ["Kolkata", "India", "IND", 22.5726, 88.3639],
+    ["Mumbai", "India", "IND", 19.076, 72.8777],
+    ["Beijing", "China", "CHN", 39.9042, 116.4074],
+    ["Shanghai", "China", "CHN", 31.2304, 121.4737],
+    ["Taipei", "Taiwan", "TWN", 25.033, 121.5654],
+    ["Tokyo", "Japan", "JPN", 35.6762, 139.6503],
+    ["Seoul", "South Korea", "KOR", 37.5665, 126.978],
+    ["Pyongyang", "North Korea", "PRK", 39.0392, 125.7625],
+    ["Manila", "Philippines", "PHL", 14.5995, 120.9842],
+    ["Bangkok", "Thailand", "THA", 13.7563, 100.5018],
+    ["Yangon", "Myanmar", "MMR", 16.8409, 96.1735],
+    ["Jakarta", "Indonesia", "IDN", -6.2088, 106.8456],
+    ["Singapore", "Singapore", "SGP", 1.3521, 103.8198],
+    ["Colombo", "Sri Lanka", "LKA", 6.9271, 79.8612],
+    ["Kathmandu", "Nepal", "NPL", 27.7172, 85.324],
+    ["Doha", "Qatar", "QAT", 25.2854, 51.531],
+    ["Dubai", "United Arab Emirates", "ARE", 25.2048, 55.2708],
+    ["Riyadh", "Saudi Arabia", "SAU", 24.7136, 46.6753],
+    ["Kuwait City", "Kuwait", "KWT", 29.3759, 47.9774, "\\bKuwait(?:\\s+City)?\\b"],
+    ["Sanaa", "Yemen", "YEM", 15.3694, 44.191],
+    ["Cairo", "Egypt", "EGY", 30.0444, 31.2357],
+    ["Khartoum", "Sudan", "SDN", 15.5007, 32.5599],
+    ["Addis Ababa", "Ethiopia", "ETH", 9.032, 38.7469],
+    ["Nairobi", "Kenya", "KEN", -1.2921, 36.8219],
+    ["Mogadishu", "Somalia", "SOM", 2.0469, 45.3182],
+    ["Lagos", "Nigeria", "NGA", 6.5244, 3.3792],
+    ["Tripoli", "Libya", "LBY", 32.8872, 13.1913],
+    ["Ankara", "Turkey", "TUR", 39.9334, 32.8597],
+    ["Istanbul", "Turkey", "TUR", 41.0082, 28.9784],
+    ["Athens", "Greece", "GRC", 37.9838, 23.7275],
+    ["Belgrade", "Serbia", "SRB", 44.7866, 20.4489],
+    ["Warsaw", "Poland", "POL", 52.2297, 21.0122],
+    ["Berlin", "Germany", "DEU", 52.52, 13.405],
+    ["Paris", "France", "FRA", 48.8566, 2.3522],
+    ["Brussels", "Belgium", "BEL", 50.8503, 4.3517],
+    ["Geneva", "Switzerland", "CHE", 46.2044, 6.1432],
+    ["London", "United Kingdom", "GBR", 51.5072, -0.1276],
+    ["Washington", "United States", "USA", 38.9072, -77.0369, "\\bWashington(?:,?\\s*D\\.?C\\.?)?\\b"],
+    ["New York", "United States", "USA", 40.7128, -74.006],
+    ["Ottawa", "Canada", "CAN", 45.4215, -75.6972],
+    ["Havana", "Cuba", "CUB", 23.1136, -82.3666],
+    ["Caracas", "Venezuela", "VEN", 10.4806, -66.9036],
+    ["Bogota", "Colombia", "COL", 4.711, -74.0721, "\\bBogot[aá]\\b"],
+    ["Mexico City", "Mexico", "MEX", 19.4326, -99.1332],
+  ] as Array<[string, string, string, number, number, string?]>
+).map(([name, countryName, iso3, lat, lng, customPattern]) => ({
+  name,
+  countryName,
+  iso3,
+  lat,
+  lng,
+  pattern: new RegExp(
+    customPattern ?? `\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+    "i"
+  ),
+}));
+
+const ENTITY_TO_ISO3: Array<{ iso3: string; pattern: RegExp }> = [
+  { iso3: "BGD", pattern: /\b(awami league|bgb|border guard bangladesh|bnp|sheikh hasina|yunus)\b/i },
+  { iso3: "LBN", pattern: /\b(hezbollah|unifil)\b/i },
+  { iso3: "PSE", pattern: /\b(hamas|gaza|west bank|palestinian)\b/i },
+  { iso3: "ISR", pattern: /\b(netanyahu|eisenkot|idf|knesset|israeli)\b/i },
+  { iso3: "IRQ", pattern: /\b(kataib hezbollah|iraqi)\b/i },
+  { iso3: "AFG", pattern: /\b(taliban|afghan)\b/i },
+  { iso3: "YEM", pattern: /\b(houthi|houthis)\b/i },
+  { iso3: "RUS", pattern: /\b(kremlin|putin|moscow)\b/i },
+  { iso3: "UKR", pattern: /\b(zelensky|zelenskyy|ukrainian)\b/i },
+  { iso3: "TWN", pattern: /\b(taiwan|taipei|tsmc)\b/i },
+  { iso3: "IND", pattern: /\b(modi|bjp|lok sabha)\b/i },
+  { iso3: "USA", pattern: /\b(pentagon|white house|u\.s\.|united states|trump)\b/i },
+];
+
+function sanitizeLocationName(raw: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/\?/g, "")
+    .replace(/\s*,\s*,+/g, ", ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || null;
+}
+
+function identifyEntitiesAndCountries(
+  text: string,
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>
+): string[] {
+  const found = new Set<string>(matchCountries(text, matchers));
+  for (const city of CITY_GAZETTEER) {
+    if (city.pattern.test(text)) found.add(city.iso3);
+  }
+  for (const ent of ENTITY_TO_ISO3) {
+    if (ent.pattern.test(text)) found.add(ent.iso3);
+  }
+  return Array.from(found);
+}
+
+function resolveHeadlineGeography(params: {
+  title: string;
+  description: string;
+  currentLat: number | null;
+  currentLng: number | null;
+  currentLocationName: string | null;
+  currentPrecision: "exact" | "city" | "country" | null;
+  currentCountryIso3s: string[];
+  countryLookup: Map<string, { name: string; centroidLat: number; centroidLng: number }>;
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>;
+}): {
+  lat: number | null;
+  lng: number | null;
+  locationName: string | null;
+  locationPrecision: "exact" | "city" | "country" | null;
+  countryIso3s: string[];
+  reanchored: boolean;
+} {
+  const leadText = `${params.title} ${params.description.slice(0, 180)}`;
+  const titleCountries = identifyEntitiesAndCountries(params.title, params.matchers);
+  const leadCountries = identifyEntitiesAndCountries(leadText, params.matchers);
+  const allCountries =
+    leadCountries.length > 0 ? leadCountries : params.currentCountryIso3s;
+
+  const cleanCurrentLoc = sanitizeLocationName(params.currentLocationName);
+  const locParts = cleanCurrentLoc
+    ? cleanCurrentLoc.split(",").map((p) => p.trim()).filter(Boolean)
+    : [];
+  const locCountryText = locParts[locParts.length - 1] ?? cleanCurrentLoc ?? "";
+  const currentIso3 =
+    matchCountries(locCountryText, params.matchers)[0] ??
+    matchCountries(cleanCurrentLoc ?? "", params.matchers)[0] ??
+    null;
+
+  const titleCity = CITY_GAZETTEER.find((c) => c.pattern.test(params.title));
+  const leadCity =
+    titleCity ??
+    CITY_GAZETTEER.find((c) =>
+      c.pattern.test(params.description.slice(0, 160))
+    );
+
+  if (leadCity && currentIso3 !== leadCity.iso3) {
+    const inTitleOrPrep =
+      Boolean(titleCity) ||
+      new RegExp(
+        `(?:in|near|outside|to|at|from|of)\\s+${leadCity.name}`,
+        "i"
+      ).test(params.description.slice(0, 180));
+
+    if (inTitleOrPrep) {
+      return {
+        lat: leadCity.lat,
+        lng: leadCity.lng,
+        locationName: `${leadCity.name}, ${leadCity.countryName}`,
+        locationPrecision: "city",
+        countryIso3s: allCountries.length > 0 ? allCountries : [leadCity.iso3],
+        reanchored: true,
+      };
+    }
+  }
+
+  if (
+    titleCountries.length > 0 &&
+    (!currentIso3 || !titleCountries.includes(currentIso3))
+  ) {
+    const targetIso3 =
+      titleCountries.find(
+        (iso) =>
+          iso !== "USA" &&
+          new RegExp(`\\bin\\s+${params.countryLookup.get(iso)?.name ?? iso}\\b`, "i").test(
+            leadText
+          )
+      ) ??
+      titleCountries.find((iso) => iso !== "USA") ??
+      titleCountries[0];
+
+    const cityForTarget = CITY_GAZETTEER.find(
+      (c) => c.iso3 === targetIso3 && c.pattern.test(leadText)
+    );
+    if (cityForTarget) {
+      return {
+        lat: cityForTarget.lat,
+        lng: cityForTarget.lng,
+        locationName: `${cityForTarget.name}, ${cityForTarget.countryName}`,
+        locationPrecision: "city",
+        countryIso3s: allCountries,
+        reanchored: true,
+      };
+    }
+
+    const country = params.countryLookup.get(targetIso3);
+    if (country) {
+      return {
+        lat: country.centroidLat,
+        lng: country.centroidLng,
+        locationName: country.name,
+        locationPrecision: "country",
+        countryIso3s: allCountries,
+        reanchored: true,
+      };
+    }
+  }
+
+  return {
+    lat: params.currentLat,
+    lng: params.currentLng,
+    locationName: cleanCurrentLoc,
+    locationPrecision: params.currentPrecision,
+    countryIso3s: allCountries,
+    reanchored: cleanCurrentLoc !== params.currentLocationName,
+  };
+}
 
 function canonicalizeArticleUrl(rawUrl: string): string {
   const parsed = new URL(rawUrl.trim());
@@ -289,6 +548,8 @@ function decodeBasicHtml(input: string): string {
     .replace(/&#(\d+);/g, (_, dec: string) =>
       String.fromCodePoint(Number.parseInt(dec, 10))
     )
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&hellip;/gi, "...")
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#0*39;|&apos;/gi, "'")
@@ -298,6 +559,7 @@ function decodeBasicHtml(input: string): string {
     .replace(/&mdash;/gi, "—")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
+    .replace(/\u00a0/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -359,6 +621,25 @@ function extractLeadParagraph(html: string): string | null {
   return null;
 }
 
+function isNoisyMetaDescription(desc: string, title: string | null): boolean {
+  if (desc.length < 48) return true;
+  if (/\b(enable javascript|cookies|subscribe to read|cloudflare)\b/i.test(desc)) {
+    return true;
+  }
+  if ((desc.match(/\|/g) ?? []).length >= 2) return true;
+  if (/\b(news columns|interviews\s*&\s*more|all latest news)\b/i.test(desc)) {
+    return true;
+  }
+  if (title) {
+    const cleanD = desc.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const cleanT = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (cleanD === cleanT || (cleanD.startsWith(cleanT) && cleanD.length - cleanT.length < 35)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractHeadMeta(htmlHead: string): {
   title: string | null;
   description: string | null;
@@ -396,12 +677,7 @@ function extractHeadMeta(htmlHead: string): {
       htmlHead
     )?.[1];
   let description = descMatch ? decodeBasicHtml(descMatch) : null;
-  if (
-    description &&
-    /\b(enable javascript|cookies|subscribe to read|cloudflare)\b/i.test(
-      description
-    )
-  ) {
+  if (description && isNoisyMetaDescription(description, title)) {
     description = null;
   }
 
@@ -434,11 +710,9 @@ async function fetchArticleHeadMeta(url: string): Promise<{
       const { done, value } = await reader.read();
       if (done) break;
       htmlChunk += decoder.decode(value, { stream: true });
-      if (
-        htmlChunk.includes("</head>") &&
-        /og:description|name=["']description["']/i.test(htmlChunk)
-      ) {
-        break;
+      if (htmlChunk.includes("</head>") && htmlChunk.length > 45000) {
+        const headAttempt = extractHeadMeta(htmlChunk);
+        if (headAttempt.description) break;
       }
     }
     await reader.cancel().catch(() => {});
@@ -449,7 +723,9 @@ async function fetchArticleHeadMeta(url: string): Promise<{
 }
 
 async function enrichItemsHeadMeta(
-  items: NormalizedFeedItem[]
+  items: NormalizedFeedItem[],
+  countryLookup: Map<string, { name: string; centroidLat: number; centroidLng: number }>,
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>
 ): Promise<NormalizedFeedItem[]> {
   const verified: NormalizedFeedItem[] = [];
   await Promise.allSettled(
@@ -457,11 +733,29 @@ async function enrichItemsHeadMeta(
       const { title, description } = await fetchArticleHeadMeta(item.originalUrl);
       if (!description) return;
       if (title) item.title = title.slice(0, 500);
-      const deck =
-        description.length > 260
-          ? `${description.slice(0, 257)}...`
-          : description;
-      item.summary = item.locationName ? `${deck} (${item.locationName})` : deck;
+      if (NON_GEOPOLITICAL_TITLE_PATTERN.test(item.title)) return;
+      item.summary = truncateAtBoundary(description, 280);
+
+      const titleCat = classifyTitleCategory(`${item.title} ${description.slice(0, 140)}`);
+      if (titleCat !== "governance") item.category = titleCat;
+
+      const resolved = resolveHeadlineGeography({
+        title: item.title,
+        description: item.summary,
+        currentLat: item.lat,
+        currentLng: item.lng,
+        currentLocationName: item.locationName,
+        currentPrecision: item.locationPrecision,
+        currentCountryIso3s: item.countryIso3s,
+        countryLookup,
+        matchers,
+      });
+      item.lat = resolved.lat;
+      item.lng = resolved.lng;
+      item.locationName = resolved.locationName;
+      item.locationPrecision = resolved.locationPrecision;
+      item.countryIso3s = resolved.countryIso3s;
+
       verified.push(item);
     })
   );
@@ -470,6 +764,8 @@ async function enrichItemsHeadMeta(
 
 async function fetchGdeltV2Items(
   validIso3Set: Set<string>,
+  countryLookup: Map<string, { name: string; centroidLat: number; centroidLng: number }>,
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>,
   maxRecords = 25
 ): Promise<NormalizedFeedItem[]> {
   const lastRes = await fetch(GDELT_LAST_UPDATE_URL, {
@@ -603,7 +899,7 @@ async function fetchGdeltV2Items(
     });
   }
 
-  return await enrichItemsHeadMeta(results);
+  return await enrichItemsHeadMeta(results, countryLookup, matchers);
 }
 
 function decodeXmlEntities(text: string): string {
@@ -1071,7 +1367,7 @@ Deno.serve(async (req: Request) => {
   // Load country reference directly from Supabase
   const { data: countryRows, error: countryErr } = await supabase
     .from("countries")
-    .select("iso3, name, official_name");
+    .select("iso3, name, official_name, centroid_lat, centroid_lng");
   if (countryErr) {
     return new Response(
       JSON.stringify({ error: `Failed to load countries: ${countryErr.message}` }),
@@ -1080,11 +1376,20 @@ Deno.serve(async (req: Request) => {
   }
 
   const validIso3Set = new Set<string>();
+  const countryLookup = new Map<
+    string,
+    { name: string; centroidLat: number; centroidLng: number }
+  >();
   const matchers: Array<{ iso3: string; patterns: RegExp[] }> = [];
   for (const row of countryRows ?? []) {
     const iso3 = String(row.iso3 ?? "").toUpperCase();
     if (iso3.length !== 3) continue;
     validIso3Set.add(iso3);
+    countryLookup.set(iso3, {
+      name: String(row.name ?? iso3),
+      centroidLat: Number(row.centroid_lat ?? 0),
+      centroidLng: Number(row.centroid_lng ?? 0),
+    });
 
     const terms = new Set<string>();
     const hasCustomAliases = Boolean(CURATED_COUNTRY_ALIASES[iso3]);
@@ -1246,7 +1551,7 @@ Deno.serve(async (req: Request) => {
     {
       label: "GDELT v2",
       source: GDELT_V2_SOURCE,
-      promise: fetchGdeltV2Items(validIso3Set, 45),
+      promise: fetchGdeltV2Items(validIso3Set, countryLookup, matchers, 45),
     },
     {
       label: "UN News",
@@ -1290,85 +1595,164 @@ Deno.serve(async (req: Request) => {
   }
 
   // Enrich any legacy GDELT v2 rows that still carry boilerplate CAMEO summaries
-  // Enrich any existing rows lacking a genuine news summary or containing raw HTML entities
+  // Cleanup messy summaries/HTML entities, filter non-geopolitical fluff,
+  // reclassify obvious categories, and re-anchor mismatched GDELT coordinates.
   let legacyUpdated = 0;
   let legacyRemoved = 0;
-  const { data: legacyRows } = await supabase
+  const { data: auditRows } = await supabase
     .from("events")
     .select(
-      "id, title, summary, location_name, event_sources ( id, original_url, publisher_domain )"
+      "id, title, summary, category, lat, lng, location_name, location_precision, external_id, event_sources ( id, original_url, publisher_domain ), event_countries ( country_iso3 )"
     )
-    .or(
-      "summary.like.Geopolitical report%,summary.like.%reported by %,summary.like.Automated GDELT v2%,title.like.Article %,title.like.%&#%"
-    )
-    .limit(60);
+    .order("occurred_at", { ascending: false })
+    .limit(900);
 
-  if (legacyRows && legacyRows.length > 0) {
-    await Promise.allSettled(
-      legacyRows.map(async (row) => {
-        const srcList = Array.isArray(row.event_sources)
-          ? row.event_sources
-          : [];
-        const src = srcList[0] as
-          | { id?: string; original_url?: string; publisher_domain?: string }
-          | undefined;
-        const url = src?.original_url;
+  if (auditRows && auditRows.length > 0) {
+    const needsWebFetch = (row: (typeof auditRows)[number]) => {
+      const s = String(row.summary ?? "");
+      const t = String(row.title ?? "");
+      return (
+        /^Geopolitical report/i.test(s) ||
+        /reported by [a-z0-9.-]+\.$/i.test(s) ||
+        /^Automated GDELT v2/i.test(s) ||
+        /^Article\s/i.test(t) ||
+        /&#/.test(t) ||
+        (s.match(/\|/g) ?? []).length >= 2 ||
+        s.length < 48
+      );
+    };
 
-        if (
-          (url && NON_GEOPOLITICAL_URL_PATTERN.test(url)) ||
-          /^Police\s+—/i.test(String(row.title ?? "")) ||
-          /\b(tightrope|sci-fi|handgun ban|therapist|halfway house|hate crime|sheriff pleads|assisted suicide)\b/i.test(
-            String(row.title ?? "")
-          )
-        ) {
-          await supabase.from("events").delete().eq("id", row.id);
-          legacyRemoved++;
-          return;
-        }
-
-        const slugTitle = deriveHeadlineFromUrl(url ?? "");
-        let nextTitle = cleanPublisherSuffix(
-          decodeBasicHtml(slugTitle ?? String(row.title))
-        );
-        let nextSummary = String(row.summary);
-
-        if (url) {
-          const headMeta = await fetchArticleHeadMeta(url);
-          if (headMeta.title) nextTitle = headMeta.title.slice(0, 500);
-          if (headMeta.description) {
-            const deck =
-              headMeta.description.length > 260
-                ? `${headMeta.description.slice(0, 257)}...`
-                : headMeta.description;
-            nextSummary = row.location_name
-              ? `${deck} (${row.location_name})`
-              : deck;
+    const chunkSize = 30;
+    for (let i = 0; i < auditRows.length; i += chunkSize) {
+      const batch = auditRows.slice(i, i + chunkSize);
+      await Promise.allSettled(
+        batch.map(async (row) => {
+          const extId = String(row.external_id ?? "");
+          if (extId.startsWith("usgs-eq:") || extId.startsWith("nasa-eonet:")) {
+            return;
           }
-        }
 
-        const stillGeneric =
-          /^Geopolitical report/i.test(nextSummary) ||
-          /reported by [a-z0-9.-]+\.$/i.test(nextSummary);
+          const srcList = Array.isArray(row.event_sources) ? row.event_sources : [];
+          const src = srcList[0] as { id?: string; original_url?: string } | undefined;
+          const url = src?.original_url;
+          const countryLinks = Array.isArray(row.event_countries)
+            ? row.event_countries.map((c: { country_iso3: string }) => c.country_iso3)
+            : [];
 
-        if (stillGeneric) {
-          await supabase.from("events").delete().eq("id", row.id);
-          legacyRemoved++;
-          return;
-        }
+          if (
+            (url && NON_GEOPOLITICAL_URL_PATTERN.test(url)) ||
+            /^Police\s+—/i.test(String(row.title ?? "")) ||
+            NON_GEOPOLITICAL_TITLE_PATTERN.test(String(row.title ?? ""))
+          ) {
+            await supabase.from("events").delete().eq("id", row.id);
+            legacyRemoved++;
+            return;
+          }
 
-        await supabase
-          .from("events")
-          .update({ title: nextTitle, summary: nextSummary })
-          .eq("id", row.id);
-        if (src?.id) {
-          await supabase
-            .from("event_sources")
-            .update({ original_title: nextTitle })
-            .eq("id", src.id);
-        }
-        legacyUpdated++;
-      })
-    );
+          let nextTitle = cleanPublisherSuffix(decodeBasicHtml(String(row.title ?? "")));
+          let nextSummary = decodeBasicHtml(String(row.summary ?? ""));
+
+          if (row.location_name) {
+            const rawLoc = String(row.location_name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            nextSummary = nextSummary.replace(new RegExp(`\\s*\\(${rawLoc}\\)\\s*$`), "").trim();
+          }
+          nextSummary = nextSummary.replace(/\s*\([A-Z][^()]{2,55}(?:,[^()]+)+\)\s*$/, "").trim();
+
+          if (needsWebFetch(row) && url) {
+            const headMeta = await fetchArticleHeadMeta(url);
+            if (headMeta.title) nextTitle = headMeta.title.slice(0, 500);
+            if (headMeta.description) {
+              nextSummary = headMeta.description;
+            }
+          }
+
+          const stillBad =
+            /^Geopolitical report/i.test(nextSummary) ||
+            /reported by [a-z0-9.-]+\.$/i.test(nextSummary) ||
+            nextSummary.length < 48 ||
+            (nextSummary.match(/\|/g) ?? []).length >= 2 ||
+            NON_GEOPOLITICAL_TITLE_PATTERN.test(nextTitle);
+
+          if (stillBad) {
+            await supabase.from("events").delete().eq("id", row.id);
+            legacyRemoved++;
+            return;
+          }
+
+          nextSummary = truncateAtBoundary(nextSummary, 280);
+          const titleCat = classifyTitleCategory(`${nextTitle} ${nextSummary.slice(0, 140)}`);
+          const nextCategory =
+            titleCat !== "governance"
+              ? titleCat
+              : (String(row.category) as EventCategory);
+
+          const resolved = resolveHeadlineGeography({
+            title: nextTitle,
+            description: nextSummary,
+            currentLat: row.lat !== null ? Number(row.lat) : null,
+            currentLng: row.lng !== null ? Number(row.lng) : null,
+            currentLocationName: row.location_name ? String(row.location_name) : null,
+            currentPrecision:
+              (row.location_precision as "exact" | "city" | "country" | null) ?? null,
+            currentCountryIso3s: countryLinks,
+            countryLookup,
+            matchers,
+          });
+
+          const countriesDiffer =
+            resolved.countryIso3s.length > 0 &&
+            (resolved.countryIso3s.length !== countryLinks.length ||
+              resolved.countryIso3s.some((iso) => !countryLinks.includes(iso)));
+
+          const textChanged =
+            nextTitle !== row.title ||
+            nextSummary !== row.summary ||
+            nextCategory !== row.category;
+          const geoChanged =
+            resolved.reanchored ||
+            resolved.locationName !== row.location_name ||
+            countriesDiffer;
+
+          if (textChanged || geoChanged) {
+            await supabase
+              .from("events")
+              .update({
+                title: nextTitle,
+                summary: nextSummary,
+                category: nextCategory,
+                lat: resolved.lat,
+                lng: resolved.lng,
+                location_name: resolved.locationName,
+                location_precision: resolved.locationPrecision,
+              })
+              .eq("id", row.id);
+
+            if (src?.id && nextTitle !== row.title) {
+              await supabase
+                .from("event_sources")
+                .update({ original_title: nextTitle })
+                .eq("id", src.id);
+            }
+
+            if (countriesDiffer) {
+              await supabase
+                .from("event_countries")
+                .delete()
+                .eq("event_id", row.id);
+              await supabase.from("event_countries").upsert(
+                resolved.countryIso3s.map((iso3) => ({
+                  event_id: row.id,
+                  country_iso3: iso3,
+                  role: "actor",
+                })),
+                { onConflict: "event_id,country_iso3,role", ignoreDuplicates: true }
+              );
+            }
+            legacyUpdated++;
+          }
+        })
+      );
+    }
   }
 
   return new Response(

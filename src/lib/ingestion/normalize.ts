@@ -71,14 +71,14 @@ export function parseGdeltSeenDate(raw: string): Date | null {
 
 const CATEGORY_RULES: Array<{ category: EventCategory; pattern: RegExp }> = [
   {
-    category: "conflict",
-    pattern:
-      /\b(airstrike|airstrikes|ceasefire|artillery|shelling|clashes|troops|offensive|missile|drone strike|invasion|insurgent|fighting|bombardment)\b/i,
-  },
-  {
     category: "election",
     pattern:
-      /\b(election|elections|ballot|referendum|runoff|polling|voter|voters|presidential vote|parliamentary vote)\b/i,
+      /\b(election|elections|ballot|referendum|runoff|polling|voter|voters|votes in presidential|presidential vote|parliamentary vote)\b/i,
+  },
+  {
+    category: "conflict",
+    pattern:
+      /\b(airstrike|airstrikes|air strike|ceasefire|artillery|shelling|clashes|troops|offensive|missile|drone strike|invasion|insurgent|fighting|bombardment|killed in|set ablaze)\b/i,
   },
   {
     category: "energy_resource",
@@ -98,9 +98,29 @@ const CATEGORY_RULES: Array<{ category: EventCategory; pattern: RegExp }> = [
   {
     category: "diplomacy",
     pattern:
-      /\b(summit|treaty|bilateral|ambassador|foreign minister|envoy|diplomatic|peace talks|negotiations|accord|memorandum)\b/i,
+      /\b(summit|treaty|bilateral|ambassador|foreign minister|envoy|diplomatic|peace talks|negotiations|accord|memorandum|backchannel|mediate|mediated|repatriation)\b/i,
+  },
+  {
+    category: "humanitarian",
+    pattern:
+      /\b(humanitarian|refugees|displaced|famine|aid convoy|relief operation)\b/i,
   },
 ];
+
+export function truncateAtBoundary(text: string, maxLen = 280): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, maxLen);
+  const sentenceEnd = slice.lastIndexOf(". ");
+  if (sentenceEnd >= Math.floor(maxLen * 0.42)) {
+    return slice.slice(0, sentenceEnd + 1);
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  if (wordEnd >= Math.floor(maxLen * 0.5)) {
+    return `${slice.slice(0, wordEnd).replace(/[,:;–—-]+$/, "")}...`;
+  }
+  return `${slice.slice(0, maxLen - 3)}...`;
+}
 
 export function classifyGdeltTitleCategory(title: string): EventCategory {
   for (const rule of CATEGORY_RULES) {

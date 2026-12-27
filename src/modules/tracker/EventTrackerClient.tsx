@@ -9,9 +9,9 @@ import {
   Compass,
   Filter,
   Globe2,
+  MapPin,
   RefreshCw,
   Search,
-  Terminal,
 } from "lucide-react";
 import { EpistemicBadge } from "@/components/ui/EpistemicBadge";
 import { SourceAttribution } from "@/components/ui/SourceAttribution";
@@ -29,9 +29,24 @@ function formatUtcDate(iso: string): string {
   return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
+function cleanFeedSummary(summary: string, locationName: string | null): string {
+  let cleaned = summary
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (locationName) {
+    const escapedLoc = locationName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    cleaned = cleaned.replace(new RegExp(`\\s*\\(${escapedLoc}\\)\\s*$`), "").trim();
+  }
+  return cleaned;
+}
+
 export function EventTrackerClient() {
   const searchParams = useSearchParams();
 
+  const [searchInput, setSearchInput] = useState(searchParams.get("q") ?? "");
   const [q, setQ] = useState(searchParams.get("q") ?? "");
   const [category, setCategory] = useState<EventCategory | "">(
     (searchParams.get("category") as EventCategory) || ""
@@ -50,6 +65,14 @@ export function EventTrackerClient() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQ(searchInput.trim());
+      setOffset(0);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const queryKey = `${q}:${category}:${epistemicStatus}:${country}:${days}:${offset}:${refreshTick}`;
   const loading = loadedKey !== queryKey;
@@ -111,6 +134,7 @@ export function EventTrackerClient() {
   }, [q, category, epistemicStatus, country, days, offset, queryKey]);
 
   const handleResetFilters = () => {
+    setSearchInput("");
     setQ("");
     setCategory("");
     setEpistemicStatus("");
@@ -176,7 +200,7 @@ export function EventTrackerClient() {
               <span className="font-normal text-slate-400">· {total} matching</span>
             ) : null}
           </div>
-          {(q || category || epistemicStatus || country || days) ? (
+          {(searchInput || category || epistemicStatus || country || days) ? (
             <button
               type="button"
               onClick={handleResetFilters}
@@ -196,12 +220,9 @@ export function EventTrackerClient() {
               aria-hidden="true"
             />
             <input
-              type="search"
-              value={q}
-              onChange={(e) => {
-                setQ(e.target.value);
-                setOffset(0);
-              }}
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Search headlines..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50/80 py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
             />
@@ -289,33 +310,45 @@ export function EventTrackerClient() {
       {/* Feed */}
       <section className="mt-6 space-y-3" aria-label="Event list">
         {loading && events.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center font-mono text-xs text-slate-500 shadow-xs">
-            Loading event ledger from Supabase...
+          <div className="space-y-3" aria-busy="true" aria-label="Loading news feed">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="animate-pulse rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex gap-2">
+                    <div className="h-5 w-20 rounded-full bg-slate-200/80" />
+                    <div className="h-5 w-28 rounded-full bg-slate-100" />
+                  </div>
+                  <div className="h-4 w-28 rounded bg-slate-100" />
+                </div>
+                <div className="mt-3 h-6 w-3/4 rounded bg-slate-200/80" />
+                <div className="mt-2 h-4 w-full rounded bg-slate-100" />
+                <div className="mt-1.5 h-4 w-2/3 rounded bg-slate-100" />
+              </div>
+            ))}
           </div>
         ) : events.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-white p-8 shadow-xs sm:p-10">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-wider text-[#164E87]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xs sm:p-10">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#1b5e9e]">
               <Globe2 className="h-4 w-4" aria-hidden="true" />
-              <span>No Ingested Events Found</span>
+              <span>No matching events</span>
             </div>
-            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-600">
+            <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600">
               {q || category || epistemicStatus || country || days
                 ? "No records match the selected filters. Try broadening or clearing your filters."
-                : "Your Supabase events table currently has 0 ingested records. KOSMOS never fabricates geopolitical events—run the GDELT DOC 2.0 ingestion CLI locally to populate verified source-linked articles."}
+                : "No live geopolitical events are currently indexed. Check back shortly as automated feeds sync every 2 hours."}
             </p>
-            <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-700">
-              <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-slate-500">
-                <Terminal className="h-3.5 w-3.5 text-[#164E87]" />
-                <span>Local Ingestion Command</span>
-              </div>
-              <code className="mt-2 block text-[#164E87]">
-                npm.cmd run ingest:gdelt -- --limit 15 --timespan 24h
-              </code>
-              <p className="mt-2 text-[11px] text-slate-500">
-                Requires SUPABASE_SERVICE_ROLE_KEY in .env.local (see
-                docs/INGESTION.md).
-              </p>
-            </div>
+            {(q || category || epistemicStatus || country || days) ? (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="mt-4 rounded-full bg-[#0C2136] px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#133557]"
+              >
+                Clear filters
+              </button>
+            ) : null}
           </div>
         ) : (
           events.map((evt) => {
@@ -372,11 +405,17 @@ export function EventTrackerClient() {
                 </h2>
 
                 <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  {evt.summary}
+                  {cleanFeedSummary(evt.summary, evt.locationName)}
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
                   <div className="flex flex-wrap items-center gap-3">
+                    {evt.locationName ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                        <MapPin className="h-3 w-3 text-[#1b5e9e]" aria-hidden="true" />
+                        {evt.locationName}
+                      </span>
+                    ) : null}
                     {primarySource ? (
                       <SourceAttribution
                         sourceName={

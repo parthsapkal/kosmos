@@ -89,6 +89,7 @@ export async function runLiveFeedsIngestion(options?: {
   const repo = options?.repository ?? new SupabaseIngestionRepository();
   const ref = loadCountryReferenceData();
   const validIso3Set = new Set(ref.seeds.map((c) => c.iso3));
+  const countryByIso3 = new Map(ref.seeds.map((c) => [c.iso3, c]));
 
   const countriesSeeded = await repo.seedCountries(ref.seeds);
 
@@ -96,6 +97,8 @@ export async function runLiveFeedsIngestion(options?: {
     fetchNormalizedGdeltV2Events({
       maxRecords: options?.gdeltLimit ?? 40,
       validIso3Set,
+      countryByIso3,
+      matchers: ref.matchers,
     }),
     fetchNormalizedUnNewsItems(ref.matchers, options?.unNewsLimit ?? 25),
     fetchNormalizedUsgsEarthquakes(ref.matchers, options?.usgsLimit ?? 40),
