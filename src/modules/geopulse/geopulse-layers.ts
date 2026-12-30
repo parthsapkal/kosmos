@@ -50,7 +50,7 @@ export function buildEventNodesGeoJson(
     seenCoords.set(coordKey, stackIdx + 1);
 
     const angle = stackIdx * 1.45;
-    const offsetRadius = stackIdx === 0 ? 0 : 0.35 + Math.min(stackIdx, 10) * 0.14;
+    const offsetRadius = stackIdx === 0 ? 0 : 0.08 + Math.min(stackIdx, 10) * 0.045;
     const pinLng = baseLng + Math.cos(angle) * offsetRadius;
     const pinLat = Math.max(
       -82,
@@ -74,6 +74,7 @@ export function buildEventNodesGeoJson(
         category: evt.category,
         colorHex: catMeta.colorHex,
         epistemicStatus: evt.epistemicStatus,
+        locationPrecision: evt.locationPrecision ?? "country",
         occurredAt: evt.occurredAt,
       },
     });
@@ -315,9 +316,19 @@ export function syncLiveEventMapLayers(
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 1.2, 4.2, 6, 7],
         "circle-color": ["get", "colorHex"],
-        "circle-stroke-color": "#ffffff",
+        "circle-stroke-color": [
+          "case",
+          ["==", ["get", "locationPrecision"], "country"],
+          "#cbd5e1",
+          "#ffffff",
+        ],
         "circle-stroke-width": 1.25,
-        "circle-opacity": 0.92,
+        "circle-opacity": [
+          "case",
+          ["==", ["get", "locationPrecision"], "country"],
+          0.74,
+          0.94,
+        ],
       },
     });
   } else {
@@ -351,8 +362,19 @@ export function syncLiveEventMapLayers(
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 1.2, 4.6, 6, 7.2],
         "circle-color": ["get", "colorHex"],
-        "circle-stroke-color": "#ffffff",
+        "circle-stroke-color": [
+          "case",
+          ["==", ["get", "locationPrecision"], "country"],
+          "#cbd5e1",
+          "#ffffff",
+        ],
         "circle-stroke-width": 1.5,
+        "circle-opacity": [
+          "case",
+          ["==", ["get", "locationPrecision"], "country"],
+          0.76,
+          0.95,
+        ],
       },
     });
   } else {

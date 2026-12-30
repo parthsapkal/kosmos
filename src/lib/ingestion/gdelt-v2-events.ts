@@ -467,7 +467,13 @@ export function parseGdeltV2CsvRows(
 
     const urlHash = createHash("sha256").update(canonicalUrl).digest("hex");
     const externalKey = `gdelt-v2:${urlHash.slice(0, 32)}`;
-    const precision = locationName.includes(",") ? "city" : "country";
+    const geoType = (cols[51] ?? "").trim();
+    const precision: "city" | "region" | "country" =
+      geoType === "2" || geoType === "5"
+        ? "region"
+        : geoType === "3" || geoType === "4" || locationName.includes(",")
+          ? "city"
+          : "country";
 
     const contextSummary = actorsLabel
       ? `${cameoInfo.label} involving ${actorsLabel} near ${locationName}, reported by ${domain}.`

@@ -1174,8 +1174,20 @@ export function GeoPulseMap({
                 {selectedEvent.locationName || selectedEvent.countries[0] ? (
                   <span className="inline-flex items-center gap-1 text-slate-600">
                     <MapPin className="h-3 w-3 text-[#1b5e9e]" aria-hidden="true" />
-                    {selectedEvent.locationName ??
-                      selectedEvent.countries.map((c) => c.name).join(", ")}
+                    {selectedEvent.locationPrecision === "country" &&
+                    selectedEvent.locationName
+                      ? `National — ${selectedEvent.locationName}`
+                      : (selectedEvent.locationName ??
+                        selectedEvent.countries.map((c) => c.name).join(", "))}
+                    {selectedEvent.locationPrecision === "country" ? (
+                      <span className="text-[10px] text-slate-400">
+                        (country-level)
+                      </span>
+                    ) : selectedEvent.locationPrecision === "region" ? (
+                      <span className="text-[10px] text-slate-400">
+                        (state/region)
+                      </span>
+                    ) : null}
                   </span>
                 ) : null}
               </div>

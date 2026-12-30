@@ -500,6 +500,72 @@ describe("GDELT v2 CSV & UN News RSS adapters", () => {
       78
     );
     assert.equal(clipped.endsWith(" as a..."), false);
+
+    // Same-country & dateline upgrade: "India" (20, 77 Washim border) -> "New Delhi, India"
+    const modiDelhiFixed = resolveHeadlineGeography({
+      title: "Modi discusses leveraging FTAs to unlock new opportunities, accelerating exports with EAC",
+      description: "NEW DELHI, Dec 28 : Prime Minister Narendra Modi on Monday said that trade momentum remains strong.",
+      currentLat: 20,
+      currentLng: 77,
+      currentLocationName: "India",
+      currentLocationPrecision: "country",
+      currentCountryIso3s: ["IND"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+    assert.equal(modiDelhiFixed.reanchored, true);
+    assert.equal(modiDelhiFixed.locationName, "New Delhi, India");
+    assert.equal(modiDelhiFixed.locationPrecision, "city");
+    assert.equal(modiDelhiFixed.lat, 28.6139);
+
+    // Same-country city override: "PM Modi In Delhi" pinned to Mumbai -> "New Delhi, India"
+    const delhiOverMumbai = resolveHeadlineGeography({
+      title: "Praful Patel Meets PM Modi In Delhi Amid Speculation About NCP",
+      description: "MP Praful Patel met Prime Minister Narendra Modi in Delhi on Tuesday.",
+      currentLat: 18.975,
+      currentLng: 72.8258,
+      currentLocationName: "Mumbai, Maharashtra, India",
+      currentLocationPrecision: "city",
+      currentCountryIso3s: ["IND"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+    assert.equal(delhiOverMumbai.reanchored, true);
+    assert.equal(delhiOverMumbai.locationName, "New Delhi, India");
+    assert.equal(delhiOverMumbai.locationPrecision, "city");
+
+    // State/region breakdown: "Assam artist..." mis-pinned to "Nagaon, Maharashtra, India" -> "Assam, India"
+    const assamRegionFixed = resolveHeadlineGeography({
+      title: "Assam artist Sujit Das honoured for preserving traditional manuscript painting",
+      description: "Artist Sujit Das from Assam's Nagaon district received the national honour.",
+      currentLat: 17.4667,
+      currentLng: 73.6167,
+      currentLocationName: "Nagaon, Maharashtra, India",
+      currentLocationPrecision: "city",
+      currentCountryIso3s: ["IND"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+    assert.equal(assamRegionFixed.reanchored, true);
+    assert.equal(assamRegionFixed.locationName, "Assam, India");
+    assert.equal(assamRegionFixed.locationPrecision, "region");
+
+    // Truly national-only India item normalizes raw (20, 77) centroid to clean national hub
+    const nationalHubFixed = resolveHeadlineGeography({
+      title: "India trade outlook for 2027 highlights manufacturing exports",
+      description: "A nationwide review of export corridors showed steady industrial expansion.",
+      currentLat: 20,
+      currentLng: 77,
+      currentLocationName: "India",
+      currentLocationPrecision: "country",
+      currentCountryIso3s: ["IND"],
+      countryByIso3,
+      matchers: countryRef.matchers,
+    });
+    assert.equal(nationalHubFixed.reanchored, true);
+    assert.equal(nationalHubFixed.locationName, "India");
+    assert.equal(nationalHubFixed.locationPrecision, "country");
+    assert.equal(nationalHubFixed.lat, 28.6139);
   });
 
   it("enforces robots.txt, nosnippet, and <head>-only preview extraction without body scraping", () => {
