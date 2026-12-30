@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  computeEventImportanceScore,
+  getImportanceTier,
+  type ImportanceTier,
+} from "../data/event-importance.ts";
 import type { EpistemicStatus, EventCategory } from "../../types/kosmos.ts";
 
 export const EventQueryParamsSchema = z.object({
@@ -41,6 +46,8 @@ export const EventQueryParamsSchema = z.object({
     .optional(),
   limit: z.coerce.number().int().min(1).max(500).default(30),
   offset: z.coerce.number().int().min(0).default(0),
+  sort: z.enum(["recent", "importance"]).default("recent"),
+  priority: z.enum(["high", "elevated"]).optional(),
 });
 
 export type EventQueryParams = z.infer<typeof EventQueryParamsSchema>;
@@ -70,6 +77,8 @@ export interface EventRecordDto {
   summary: string;
   category: EventCategory;
   severityLevel: number | null;
+  importanceScore: number;
+  importanceTier: ImportanceTier;
   occurredAt: string;
   publishedAt: string;
   lat: number | null;
@@ -173,12 +182,28 @@ export function mapRawEventRow(row: RawEventRow): EventRecordDto {
     };
   });
 
+  const importanceScore =
+    typeof row.severity_level === "number" &&
+    Number.isFinite(row.severity_level) &&
+    row.severity_level >= 10
+      ? Math.min(99, Math.round(row.severity_level))
+      : computeEventImportanceScore({
+          category: row.category,
+          epistemicStatus: row.epistemic_status,
+          title: row.title,
+          summary: row.summary,
+          countryCount: countries.length,
+          locationPrecision: row.location_precision,
+        });
+
   return {
     id: row.id,
     title: row.title,
     summary: row.summary,
     category: row.category,
     severityLevel: row.severity_level,
+    importanceScore,
+    importanceTier: getImportanceTier(importanceScore),
     occurredAt: row.occurred_at,
     publishedAt: row.published_at,
     lat: row.lat,

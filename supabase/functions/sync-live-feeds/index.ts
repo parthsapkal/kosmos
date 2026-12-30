@@ -214,6 +214,69 @@ const CATEGORY_RULES: Array<{ category: EventCategory; pattern: RegExp }> = [
   },
 ];
 
+const HIGH_SIGNAL_PATTERN =
+  /\b(airstrike|airstrikes|missile|missiles|bombardment|ceasefire|nuclear|war|invasion|sanction|sanctions|treaty|summit|chokepoint|strait of hormuz|red alert|orange alert|casualties|killed|military strike|troops|tariff|tariffs|coup|earthquake|tsunami|crisis)\b/i;
+
+const MEDIUM_SIGNAL_PATTERN =
+  /\b(bilateral|border|pipeline|opec|election|parliament|protest|diplomatic|refugees|displaced|defence|defense|maritime|trade deal)\b/i;
+
+const CATEGORY_IMPACT_WEIGHT: Record<EventCategory, number> = {
+  conflict: 32,
+  disaster: 30,
+  security: 25,
+  humanitarian: 25,
+  energy_resource: 24,
+  economy_trade: 21,
+  election: 20,
+  diplomacy: 17,
+  governance: 11,
+};
+
+const EPISTEMIC_RELIABILITY_WEIGHT: Record<
+  "verified_fact" | "unverified_report" | "corroborated_report",
+  number
+> = {
+  verified_fact: 24,
+  corroborated_report: 19,
+  unverified_report: 9,
+};
+
+function computeImportanceScore(params: {
+  category: EventCategory;
+  epistemicStatus: "verified_fact" | "unverified_report" | "corroborated_report";
+  title: string;
+  summary: string;
+  countryCount: number;
+  locationPrecision?: string | null;
+}): number {
+  let score =
+    (CATEGORY_IMPACT_WEIGHT[params.category] ?? 12) +
+    (EPISTEMIC_RELIABILITY_WEIGHT[params.epistemicStatus] ?? 9);
+
+  if (params.countryCount >= 2) score += 14;
+  else if (params.countryCount === 1) score += 4;
+
+  if (params.locationPrecision === "exact" || params.locationPrecision === "city") {
+    score += 6;
+  } else if (params.locationPrecision === "region") {
+    score += 4;
+  } else if (params.locationPrecision === "country") {
+    score += 2;
+  }
+
+  const text = `${params.title} ${params.summary.slice(0, 200)}`;
+  const magMatch = /\bM\s*([5-9](?:\.\d+)?)\b/.exec(params.title);
+  const mag = magMatch ? Number.parseFloat(magMatch[1]) : 0;
+
+  if (mag >= 6.0 || HIGH_SIGNAL_PATTERN.test(text)) {
+    score += 15;
+  } else if (mag >= 5.0 || MEDIUM_SIGNAL_PATTERN.test(text)) {
+    score += 7;
+  }
+
+  return Math.max(10, Math.min(99, Math.round(score)));
+}
+
 function truncateAtBoundary(text: string, maxLen = 280): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (cleaned.length <= maxLen) return cleaned;
@@ -1827,12 +1890,22 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
+        const severityLevel = computeImportanceScore({
+          category: item.category,
+          epistemicStatus: item.epistemicStatus,
+          title: item.title,
+          summary: item.summary,
+          countryCount: item.countryIso3s.length,
+          locationPrecision: item.locationPrecision,
+        });
+
         const { data: evtRow, error: evtErr } = await supabase
           .from("events")
           .insert({
             title: item.title,
             summary: item.summary,
             category: item.category,
+            severity_level: severityLevel,
             occurred_at: item.occurredAt.toISOString(),
             published_at: item.publishedAt.toISOString(),
             lat: item.lat,
@@ -1982,7 +2055,7 @@ Deno.serve(async (req: Request) => {
   const { data: auditRows } = await supabase
     .from("events")
     .select(
-      "id, title, summary, category, lat, lng, location_name, location_precision, external_id, event_sources ( id, original_url, publisher_domain ), event_countries ( country_iso3 )"
+      "id, title, summary, category, severity_level, epistemic_status, lat, lng, location_name, location_precision, external_id, event_sources ( id, original_url, publisher_domain ), event_countries ( country_iso3 )"
     )
     .order("occurred_at", { ascending: false })
     .limit(900);
@@ -2089,10 +2162,28 @@ Deno.serve(async (req: Request) => {
             (resolved.countryIso3s.length !== countryLinks.length ||
               resolved.countryIso3s.some((iso) => !countryLinks.includes(iso)));
 
+          const epistemicStatus =
+            (String(row.epistemic_status ?? "unverified_report") as
+              | "verified_fact"
+              | "corroborated_report"
+              | "unverified_report");
+          const nextSeverity = computeImportanceScore({
+            category: nextCategory,
+            epistemicStatus,
+            title: nextTitle,
+            summary: nextSummary,
+            countryCount:
+              resolved.countryIso3s.length > 0
+                ? resolved.countryIso3s.length
+                : countryLinks.length,
+            locationPrecision: resolved.locationPrecision,
+          });
+
           const textChanged =
             nextTitle !== row.title ||
             nextSummary !== row.summary ||
-            nextCategory !== row.category;
+            nextCategory !== row.category ||
+            nextSeverity !== row.severity_level;
           const geoChanged =
             resolved.reanchored ||
             resolved.locationName !== row.location_name ||
@@ -2106,6 +2197,7 @@ Deno.serve(async (req: Request) => {
                 title: nextTitle,
                 summary: nextSummary,
                 category: nextCategory,
+                severity_level: nextSeverity,
                 lat: resolved.lat,
                 lng: resolved.lng,
                 location_name: resolved.locationName,

@@ -16,6 +16,7 @@ import {
 import { EpistemicBadge } from "@/components/ui/EpistemicBadge";
 import { SourceAttribution } from "@/components/ui/SourceAttribution";
 import { EVENT_CATEGORIES, getCategoryMeta } from "@/lib/data/event-categories";
+import { getImportanceMeta } from "@/lib/data/event-importance";
 import type {
   CountrySummaryDto,
   EventRecordDto,
@@ -58,6 +59,10 @@ export function EventTrackerClient() {
     (searchParams.get("country") ?? "").toUpperCase()
   );
   const [days, setDays] = useState(searchParams.get("days") ?? "");
+  const [priority, setPriority] = useState<"" | "high" | "elevated">("");
+  const [sort, setSort] = useState<"recent" | "importance">(
+    searchParams.get("sort") === "importance" ? "importance" : "recent"
+  );
   const [offset, setOffset] = useState(0);
 
   const [countries, setCountries] = useState<CountrySummaryDto[]>([]);
@@ -74,7 +79,7 @@ export function EventTrackerClient() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const queryKey = `${q}:${category}:${epistemicStatus}:${country}:${days}:${offset}:${refreshTick}`;
+  const queryKey = `${q}:${category}:${epistemicStatus}:${country}:${days}:${priority}:${sort}:${offset}:${refreshTick}`;
   const loading = loadedKey !== queryKey;
 
   useEffect(() => {
@@ -100,6 +105,8 @@ export function EventTrackerClient() {
     if (epistemicStatus) params.set("epistemicStatus", epistemicStatus);
     if (country) params.set("country", country);
     if (days) params.set("days", days);
+    if (priority) params.set("priority", priority);
+    if (sort !== "recent") params.set("sort", sort);
 
     fetch(`/api/events?${params.toString()}`)
       .then(async (res) => {
@@ -131,7 +138,7 @@ export function EventTrackerClient() {
     return () => {
       cancelled = true;
     };
-  }, [q, category, epistemicStatus, country, days, offset, queryKey]);
+  }, [q, category, epistemicStatus, country, days, priority, sort, offset, queryKey]);
 
   const handleResetFilters = () => {
     setSearchInput("");
@@ -140,6 +147,8 @@ export function EventTrackerClient() {
     setEpistemicStatus("");
     setCountry("");
     setDays("");
+    setPriority("");
+    setSort("recent");
     setOffset(0);
   };
 
@@ -200,7 +209,7 @@ export function EventTrackerClient() {
               <span className="font-normal text-slate-400">· {total} matching</span>
             ) : null}
           </div>
-          {(searchInput || category || epistemicStatus || country || days) ? (
+          {(searchInput || category || epistemicStatus || country || days || priority || sort !== "recent") ? (
             <button
               type="button"
               onClick={handleResetFilters}
@@ -211,7 +220,7 @@ export function EventTrackerClient() {
           ) : null}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           {/* Keyword search */}
           <label className="relative block">
             <span className="sr-only">Search headlines</span>
@@ -282,7 +291,7 @@ export function EventTrackerClient() {
             ))}
           </select>
 
-          {/* Time window */}
+          {/* Time window & priority */}
           <select
             aria-label="Filter by time window"
             value={days}
@@ -297,6 +306,35 @@ export function EventTrackerClient() {
             <option value="7">Last 7 Days</option>
             <option value="30">Last 30 Days</option>
           </select>
+
+          {/* Priority & ranking */}
+          <div className="flex gap-2">
+            <select
+              aria-label="Filter by importance priority"
+              value={priority}
+              onChange={(e) => {
+                setPriority(e.target.value as "" | "high" | "elevated");
+                setOffset(0);
+              }}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+            >
+              <option value="">All priority</option>
+              <option value="high">High (70+)</option>
+              <option value="elevated">Elevated (45+)</option>
+            </select>
+            <select
+              aria-label="Sort news feed"
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value as "recent" | "importance");
+                setOffset(0);
+              }}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs text-slate-800 focus:border-[#1b5e9e] focus:bg-white focus:outline-none"
+            >
+              <option value="recent">Latest</option>
+              <option value="importance">Important</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -353,6 +391,7 @@ export function EventTrackerClient() {
         ) : (
           events.map((evt) => {
             const catMeta = getCategoryMeta(evt.category);
+            const impMeta = getImportanceMeta(evt.importanceScore);
             const primarySource = evt.sources[0];
 
             return (
@@ -363,9 +402,19 @@ export function EventTrackerClient() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-normal ${catMeta.badgeClass}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-normal ${catMeta.badgeClass}`}
                     >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: catMeta.colorHex }}
+                      />
                       {catMeta.label}
+                    </span>
+                    <span
+                      title={impMeta.summary}
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums ${impMeta.badgeClass}`}
+                    >
+                      {impMeta.label} · {evt.importanceScore}
                     </span>
                     <EpistemicBadge status={evt.epistemicStatus} />
                     {evt.countries.map((c) => (

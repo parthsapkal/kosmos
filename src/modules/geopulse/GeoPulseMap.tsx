@@ -32,7 +32,11 @@ import {
 } from "lucide-react";
 import { EpistemicBadge } from "@/components/ui/EpistemicBadge";
 import { SourceAttribution } from "@/components/ui/SourceAttribution";
-import { EVENT_CATEGORIES } from "@/lib/data/event-categories";
+import { EVENT_CATEGORIES, getCategoryMeta } from "@/lib/data/event-categories";
+import {
+  getImportanceMeta,
+  IMPORTANCE_TIERS,
+} from "@/lib/data/event-importance";
 import { PHASE1_PREVIEW_MARKERS } from "@/lib/data/platform-data";
 import {
   COUNTRY_FILL_COLOR_EXPRESSION,
@@ -188,6 +192,9 @@ export function GeoPulseMap({
   const [epistemicFilter, setEpistemicFilter] = useState<EpistemicStatus | "">(
     ""
   );
+  const [priorityFilter, setPriorityFilter] = useState<"" | "high" | "elevated">(
+    ""
+  );
   const [daysFilter, setDaysFilter] = useState<string>("");
   const [searchInput, setSearchInput] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -197,6 +204,7 @@ export function GeoPulseMap({
   const [heatmapEnabled, setHeatmapEnabled] = useState(false);
   const [showSimulatedNodes, setShowSimulatedNodes] = useState(false);
   const [showModuleDock, setShowModuleDock] = useState(false);
+  const [showIndexLegend, setShowIndexLegend] = useState(false);
 
   const [events, setEvents] = useState<EventRecordDto[]>([]);
   const [totalEvents, setTotalEvents] = useState(0);
@@ -273,7 +281,7 @@ export function GeoPulseMap({
     selectedEvent,
   ]);
 
-  const queryKey = `${categoryFilter}:${epistemicFilter}:${daysFilter}:${searchQuery}:${refreshTick}`;
+  const queryKey = `${categoryFilter}:${epistemicFilter}:${priorityFilter}:${daysFilter}:${searchQuery}:${refreshTick}`;
   const dataLoading = loadedQueryKey !== queryKey;
 
   useEffect(() => {
@@ -283,6 +291,10 @@ export function GeoPulseMap({
     params.set("limit", "500");
     if (categoryFilter) params.set("category", categoryFilter);
     if (epistemicFilter) params.set("epistemicStatus", epistemicFilter);
+    if (priorityFilter) {
+      params.set("priority", priorityFilter);
+      params.set("sort", "importance");
+    }
     if (daysFilter) params.set("days", daysFilter);
     if (searchQuery) params.set("q", searchQuery);
 
@@ -317,6 +329,7 @@ export function GeoPulseMap({
   }, [
     categoryFilter,
     epistemicFilter,
+    priorityFilter,
     daysFilter,
     searchQuery,
     refreshTick,
@@ -670,9 +683,11 @@ export function GeoPulseMap({
 
   const selectedCountryEvents = useMemo(() => {
     if (!selectedCountry) return [];
-    return events.filter((evt) =>
-      evt.countries.some((c) => c.iso3 === selectedCountry.iso3)
-    );
+    return events
+      .filter((evt) =>
+        evt.countries.some((c) => c.iso3 === selectedCountry.iso3)
+      )
+      .sort((a, b) => b.importanceScore - a.importanceScore);
   }, [selectedCountry, events]);
 
   const hoveredCountryCount = hoveredCountry
@@ -811,6 +826,19 @@ export function GeoPulseMap({
             <option value="verified_fact">Verified telemetry</option>
             <option value="corroborated_report">Corroborated</option>
             <option value="unverified_report">Unverified report</option>
+          </select>
+
+          <select
+            aria-label="Filter map events by importance priority"
+            value={priorityFilter}
+            onChange={(e) =>
+              setPriorityFilter(e.target.value as "" | "high" | "elevated")
+            }
+            className="rounded-full bg-slate-100/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-200/70 focus:outline-none"
+          >
+            <option value="">All priority</option>
+            <option value="high">High impact (70+)</option>
+            <option value="elevated">Elevated+ (45+)</option>
           </select>
 
           <select
@@ -1008,13 +1036,27 @@ export function GeoPulseMap({
             ) : (
               selectedCountryEvents.slice(0, 8).map((evt) => {
                 const src = evt.sources[0];
+                const catMeta = getCategoryMeta(evt.category);
+                const impMeta = getImportanceMeta(evt.importanceScore);
                 return (
                   <div
                     key={evt.id}
                     className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/80 p-3.5 transition-colors hover:bg-slate-50"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <EpistemicBadge status={evt.epistemicStatus} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: catMeta.colorHex }}
+                          title={catMeta.label}
+                        />
+                        <EpistemicBadge status={evt.epistemicStatus} />
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${impMeta.badgeClass}`}
+                        >
+                          {impMeta.label} · {evt.importanceScore}
+                        </span>
+                      </div>
                       <span className="text-[11px] text-slate-400">
                         {formatUtcShort(evt.occurredAt)}
                       </span>
@@ -1102,6 +1144,24 @@ export function GeoPulseMap({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium text-slate-900">
                   {selectedEvent.title}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${getCategoryMeta(selectedEvent.category).badgeClass}`}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: getCategoryMeta(selectedEvent.category)
+                        .colorHex,
+                    }}
+                  />
+                  {getCategoryMeta(selectedEvent.category).label}
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums ${getImportanceMeta(selectedEvent.importanceScore).badgeClass}`}
+                >
+                  {getImportanceMeta(selectedEvent.importanceScore).label} ·{" "}
+                  {selectedEvent.importanceScore}/100
                 </span>
                 <EpistemicBadge status={selectedEvent.epistemicStatus} />
               </div>
@@ -1262,7 +1322,27 @@ export function GeoPulseMap({
 
           <button
             type="button"
-            onClick={() => setShowModuleDock((prev) => !prev)}
+            onClick={() => {
+              setShowIndexLegend((prev) => !prev);
+              setShowModuleDock(false);
+            }}
+            aria-expanded={showIndexLegend}
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-200 sm:px-3 ${
+              showIndexLegend
+                ? "bg-[#0C2136] text-white"
+                : "bg-slate-100/90 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            <span className="h-2 w-2 rounded-full bg-[#F87171]" />
+            Color &amp; index
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowModuleDock((prev) => !prev);
+              setShowIndexLegend(false);
+            }}
             className={`rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-200 sm:px-3 ${
               showModuleDock
                 ? "bg-[#0C2136] text-white"
@@ -1347,6 +1427,124 @@ export function GeoPulseMap({
               })
             : null}
         </div>
+
+        {showIndexLegend ? (
+          <div
+            role="region"
+            aria-label="Map color roles and importance index"
+            className="kosmos-card-pop pointer-events-auto w-full max-w-3xl rounded-2xl border border-white/60 bg-white/95 p-3.5 text-slate-800 shadow-2xl backdrop-blur-xl"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+              <div>
+                <h3 className="text-xs font-medium text-slate-900">
+                  Color roles &amp; importance index
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Color shows topic role (click to filter) · Dot size &amp; gold
+                  ring show importance score (10–99)
+                </p>
+              </div>
+              {categoryFilter || priorityFilter ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter("");
+                    setPriorityFilter("");
+                  }}
+                  className="text-[11px] font-medium text-[#1b5e9e] hover:underline"
+                >
+                  Reset filters
+                </button>
+              ) : null}
+            </div>
+
+            <div className="mt-2.5 grid gap-1.5 sm:grid-cols-3">
+              {EVENT_CATEGORIES.map((cat) => {
+                const active = categoryFilter === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() =>
+                      setCategoryFilter((prev) =>
+                        prev === cat.id ? "" : cat.id
+                      )
+                    }
+                    className={`flex items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+                      active
+                        ? "border-[#1b5e9e] bg-sky-50/90"
+                        : "border-slate-100 bg-slate-50/70 hover:bg-slate-100/80"
+                    }`}
+                  >
+                    <span
+                      className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
+                      style={{ backgroundColor: cat.colorHex }}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-[11px] font-medium text-slate-900">
+                        {cat.label}
+                      </span>
+                      <span className="block text-[10px] leading-snug text-slate-500">
+                        {cat.roleSummary}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+              <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                Importance tier
+              </span>
+              {IMPORTANCE_TIERS.map((tier) => {
+                const filterVal =
+                  tier.id === "high"
+                    ? "high"
+                    : tier.id === "elevated"
+                      ? "elevated"
+                      : "";
+                const active = filterVal !== "" && priorityFilter === filterVal;
+                const dotSizeClass =
+                  tier.id === "high"
+                    ? "h-3 w-3 ring-2 ring-amber-300"
+                    : tier.id === "elevated"
+                      ? "h-2.5 w-2.5"
+                      : "h-2 w-2 opacity-75";
+                return (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    onClick={() =>
+                      setPriorityFilter((prev) =>
+                        prev === filterVal ? "" : filterVal
+                      )
+                    }
+                    title={tier.summary}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                      active
+                        ? "border-[#1b5e9e] bg-sky-50 text-[#1b5e9e]"
+                        : "border-slate-200 bg-slate-50/80 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span
+                      className={`rounded-full ${dotSizeClass}`}
+                      style={{ backgroundColor: tier.dotColor }}
+                    />
+                    <span className="font-medium">{tier.label}</span>
+                    <span className="text-[10px] text-slate-400">
+                      {tier.id === "high"
+                        ? "70–99"
+                        : tier.id === "elevated"
+                          ? "45–69"
+                          : "10–44"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {showModuleDock ? (
           <div className="kosmos-card-pop pointer-events-auto grid w-full max-w-4xl gap-2 rounded-2xl border border-white/60 bg-white/92 p-2.5 text-slate-800 shadow-2xl backdrop-blur-xl sm:grid-cols-4">

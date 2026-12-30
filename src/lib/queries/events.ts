@@ -83,8 +83,21 @@ export async function queryEvents(
       `,
       { count: "exact" }
     )
-    .order("occurred_at", { ascending: false })
     .range(params.offset, params.offset + params.limit - 1);
+
+  if (params.sort === "importance") {
+    query = query
+      .order("severity_level", { ascending: false, nullsFirst: false })
+      .order("occurred_at", { ascending: false });
+  } else {
+    query = query.order("occurred_at", { ascending: false });
+  }
+
+  if (params.priority === "high") {
+    query = query.gte("severity_level", 70);
+  } else if (params.priority === "elevated") {
+    query = query.gte("severity_level", 45);
+  }
 
   if (!params.includeSimulated) {
     query = query.eq("is_simulated", false);

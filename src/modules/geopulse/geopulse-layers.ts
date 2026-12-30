@@ -58,6 +58,12 @@ export function buildEventNodesGeoJson(
     );
 
     const catMeta = getCategoryMeta(evt.category);
+    const prioritySortKey =
+      evt.importanceTier === "high"
+        ? 3
+        : evt.importanceTier === "elevated"
+          ? 2
+          : 1;
     eventsById.set(evt.id, evt);
     coordById.set(evt.id, [pinLng, pinLat]);
 
@@ -75,6 +81,9 @@ export function buildEventNodesGeoJson(
         colorHex: catMeta.colorHex,
         epistemicStatus: evt.epistemicStatus,
         locationPrecision: evt.locationPrecision ?? "country",
+        importanceScore: evt.importanceScore,
+        importanceTier: evt.importanceTier,
+        prioritySortKey,
         occurredAt: evt.occurredAt,
       },
     });
@@ -243,7 +252,15 @@ export function syncLiveEventMapLayers(
         visibility: heatmapEnabled ? "visible" : "none",
       },
       paint: {
-        "heatmap-weight": 1,
+        "heatmap-weight": [
+          "match",
+          ["get", "importanceTier"],
+          "high",
+          1.5,
+          "elevated",
+          1.1,
+          0.7,
+        ],
         "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 1, 0.7, 6, 1.6],
         "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 1, 18, 6, 32],
         "heatmap-opacity": 0.72,
@@ -312,22 +329,58 @@ export function syncLiveEventMapLayers(
       id: "live-events-raw-circles",
       type: "circle",
       source: RAW_EVENTS_SOURCE_ID,
-      layout: { visibility: rawVisibility },
+      layout: {
+        visibility: rawVisibility,
+        "circle-sort-key": ["get", "prioritySortKey"],
+      },
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 1.2, 4.2, 6, 7],
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          1.2,
+          [
+            "match",
+            ["get", "importanceTier"],
+            "high",
+            6.2,
+            "elevated",
+            4.8,
+            3.6,
+          ],
+          6,
+          [
+            "match",
+            ["get", "importanceTier"],
+            "high",
+            9.2,
+            "elevated",
+            7.2,
+            5.6,
+          ],
+        ],
         "circle-color": ["get", "colorHex"],
         "circle-stroke-color": [
           "case",
+          ["==", ["get", "importanceTier"], "high"],
+          "#FEF08A",
           ["==", ["get", "locationPrecision"], "country"],
           "#cbd5e1",
           "#ffffff",
         ],
-        "circle-stroke-width": 1.25,
+        "circle-stroke-width": [
+          "case",
+          ["==", ["get", "importanceTier"], "high"],
+          1.8,
+          1.2,
+        ],
         "circle-opacity": [
           "case",
+          ["==", ["get", "importanceTier"], "high"],
+          0.98,
           ["==", ["get", "locationPrecision"], "country"],
-          0.74,
-          0.94,
+          0.72,
+          0.88,
         ],
       },
     });
@@ -341,11 +394,27 @@ export function syncLiveEventMapLayers(
       type: "circle",
       source: CLUSTERED_EVENTS_SOURCE_ID,
       filter: ["!", ["has", "point_count"]],
-      layout: { visibility: clusterVisibility },
+      layout: {
+        visibility: clusterVisibility,
+        "circle-sort-key": ["get", "prioritySortKey"],
+      },
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 1.2, 8, 6, 11],
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          1.2,
+          ["match", ["get", "importanceTier"], "high", 11.5, 7.5],
+          6,
+          ["match", ["get", "importanceTier"], "high", 16.5, 10.5],
+        ],
         "circle-color": ["get", "colorHex"],
-        "circle-opacity": 0.24,
+        "circle-opacity": [
+          "case",
+          ["==", ["get", "importanceTier"], "high"],
+          0.34,
+          0.18,
+        ],
       },
     });
   } else {
@@ -358,22 +427,58 @@ export function syncLiveEventMapLayers(
       type: "circle",
       source: CLUSTERED_EVENTS_SOURCE_ID,
       filter: ["!", ["has", "point_count"]],
-      layout: { visibility: clusterVisibility },
+      layout: {
+        visibility: clusterVisibility,
+        "circle-sort-key": ["get", "prioritySortKey"],
+      },
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 1.2, 4.6, 6, 7.2],
+        "circle-radius": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          1.2,
+          [
+            "match",
+            ["get", "importanceTier"],
+            "high",
+            6.5,
+            "elevated",
+            5.0,
+            3.8,
+          ],
+          6,
+          [
+            "match",
+            ["get", "importanceTier"],
+            "high",
+            9.6,
+            "elevated",
+            7.4,
+            5.8,
+          ],
+        ],
         "circle-color": ["get", "colorHex"],
         "circle-stroke-color": [
           "case",
+          ["==", ["get", "importanceTier"], "high"],
+          "#FEF08A",
           ["==", ["get", "locationPrecision"], "country"],
           "#cbd5e1",
           "#ffffff",
         ],
-        "circle-stroke-width": 1.5,
+        "circle-stroke-width": [
+          "case",
+          ["==", ["get", "importanceTier"], "high"],
+          2.0,
+          1.35,
+        ],
         "circle-opacity": [
           "case",
+          ["==", ["get", "importanceTier"], "high"],
+          0.98,
           ["==", ["get", "locationPrecision"], "country"],
-          0.76,
-          0.95,
+          0.74,
+          0.9,
         ],
       },
     });

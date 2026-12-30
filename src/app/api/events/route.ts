@@ -22,6 +22,8 @@ function toGeoJsonFeatureCollection(events: EventRecordDto[]) {
         epistemicStatus: evt.epistemicStatus,
         occurredAt: evt.occurredAt,
         locationName: evt.locationName,
+        importanceScore: evt.importanceScore,
+        importanceTier: evt.importanceTier,
         isSimulated: evt.isSimulated,
         primarySourceUrl: evt.sources[0]?.originalUrl ?? null,
         primarySourceName: evt.sources[0]?.sourceName ?? null,
