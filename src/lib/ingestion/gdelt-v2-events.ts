@@ -6,6 +6,7 @@ import {
   truncateAtBoundary,
 } from "./normalize.ts";
 import { resolveHeadlineGeography } from "./location-resolver.ts";
+import { createRobotsChecker, KOSMOS_BOT_USER_AGENT } from "./robots.ts";
 import type { CountryMatcherEntry } from "./seed-reference.ts";
 import type { CountrySeedRecord, NormalizedGdeltArticle } from "./types.ts";
 import type { EventCategory } from "../../types/kosmos.ts";
@@ -206,29 +207,7 @@ function cleanPublisherSuffix(title: string): string {
     .trim();
 }
 
-function extractLeadParagraph(html: string): string | null {
-  const withoutScripts = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ");
-  const matches = withoutScripts.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi);
-  for (const m of matches) {
-    const text = decodeBasicHtml(m[1].replace(/<[^>]+>/g, " "));
-    if (text.length < 70) continue;
-    if (
-      /\b(cookie|subscribe|sign in|log in|all rights reserved|javascript|featured\s+lebanon|share:\s*$)/i.test(
-        text
-      )
-    ) {
-      continue;
-    }
-    if (text.length <= 260) return text;
-    const sentenceCut = text.slice(0, 260).lastIndexOf(". ");
-    return sentenceCut > 90
-      ? text.slice(0, sentenceCut + 1)
-      : `${text.slice(0, 257)}...`;
-  }
-  return null;
-}
+const NOSNIPPET_PATTERN = /\b(nosnippet|max-snippet:\s*0)\b/i;
 
 function isNoisyMetaDescription(desc: string, title: string | null): boolean {
   if (desc.length < 48) return true;
@@ -249,10 +228,27 @@ function isNoisyMetaDescription(desc: string, title: string | null): boolean {
   return false;
 }
 
-function extractHeadMeta(htmlHead: string): {
+/**
+ * Extracts only publisher-provided <head> OpenGraph / meta preview tags,
+ * never scraping copyrighted <body> paragraphs and honoring nosnippet rules.
+ */
+export function extractHeadMeta(htmlChunk: string): {
   title: string | null;
   description: string | null;
 } {
+  const htmlHead = htmlChunk.split(/<\/head>/i)[0] ?? htmlChunk;
+
+  const robotsMeta =
+    /<meta[^>]+name=["'](?:robots|googlebot)["'][^>]+content=["']([^"']{1,160})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{1,160})["'][^>]+name=["'](?:robots|googlebot)["']/i.exec(
+      htmlHead
+    )?.[1];
+  if (robotsMeta && NOSNIPPET_PATTERN.test(robotsMeta)) {
+    return { title: null, description: null };
+  }
+
   const ogTitle =
     /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([\s\S]{8,300}?)["']/i.exec(
       htmlHead
@@ -290,10 +286,6 @@ function extractHeadMeta(htmlHead: string): {
     description = null;
   }
 
-  if (!description) {
-    description = extractLeadParagraph(htmlHead);
-  }
-
   return { title, description };
 }
 
@@ -306,29 +298,35 @@ async function enrichEventsWithHeadMetadata(
   matchers?: CountryMatcherEntry[]
 ): Promise<NormalizedGdeltArticle[]> {
   const verified: NormalizedGdeltArticle[] = [];
+  const robots = createRobotsChecker();
+
   await Promise.allSettled(
     items.map(async (item) => {
       try {
+        const allowed = await robots.isUrlAllowed(item.originalUrl);
+        if (!allowed) return;
+
         const res = await fetch(item.originalUrl, {
           headers: {
             Accept: "text/html,application/xhtml+xml",
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "User-Agent": KOSMOS_BOT_USER_AGENT,
           },
           signal: AbortSignal.timeout(4500),
         });
         if (!res.ok) return;
+        const xRobotsTag = res.headers.get("x-robots-tag");
+        if (xRobotsTag && NOSNIPPET_PATTERN.test(xRobotsTag)) return;
+
         const reader = res.body?.getReader();
         if (!reader) return;
         let htmlChunk = "";
         const decoder = new TextDecoder();
-        while (htmlChunk.length < 130000) {
+        while (htmlChunk.length < 64000) {
           const { done, value } = await reader.read();
           if (done) break;
           htmlChunk += decoder.decode(value, { stream: true });
-          if (htmlChunk.includes("</head>") && htmlChunk.length > 45000) {
-            const headAttempt = extractHeadMeta(htmlChunk);
-            if (headAttempt.description) break;
+          if (htmlChunk.includes("</head>")) {
+            break;
           }
         }
         await reader.cancel().catch(() => {});

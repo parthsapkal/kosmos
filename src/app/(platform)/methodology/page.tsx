@@ -63,6 +63,42 @@ export default function MethodologyPage() {
           </div>
         </div>
 
+        <div className="mt-10 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xs">
+          <h2 className="font-serif text-2xl font-normal text-slate-900">
+            Publisher licensing &amp; metadata indexing policy
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            KOSMOS never downloads, stores, or republishes full copyrighted
+            articles. Live geospatial monitoring combines open-licensed feeds
+            (UN News, USGS Earthquake Hazards, NASA EONET, GDACS Alerts) with
+            metadata indexed transparently by{" "}
+            <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-800">
+              KOSMOS-Metadata-Bot/1.0
+            </code>
+            .
+          </p>
+          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-slate-600">
+            <li>
+              <strong>Strict robots.txt &amp; nosnippet compliance:</strong>{" "}
+              Every publisher domain&apos;s <code>/robots.txt</code> is checked
+              before requesting link-preview metadata, and{" "}
+              <code>X-Robots-Tag</code> / <code>&lt;meta name=&quot;robots&quot;&gt;</code>{" "}
+              <code>nosnippet</code> directives are always honored.
+            </li>
+            <li>
+              <strong>&lt;head&gt; link-preview tags only:</strong> Only
+              publisher-provided OpenGraph / meta description preview tags inside{" "}
+              <code>&lt;head&gt;</code> are read—article body paragraphs are
+              never scraped.
+            </li>
+            <li>
+              <strong>Direct source attribution:</strong> Every event node and
+              feed card links directly to the original publisher URL so readers
+              access full reporting at the source.
+            </li>
+          </ul>
+        </div>
+
         <div className="mt-10">
           <h2 className="font-serif text-2xl font-normal text-slate-900">
             Approved public data sources

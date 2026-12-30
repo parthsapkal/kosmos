@@ -597,28 +597,110 @@ function cleanPublisherSuffix(title: string): string {
   return title.replace(/\s+[|\-–—]\s+[^|\-–—]{2,40}$/, "").trim();
 }
 
-function extractLeadParagraph(html: string): string | null {
-  const withoutScripts = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ");
-  const matches = withoutScripts.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi);
-  for (const m of matches) {
-    const text = decodeBasicHtml(m[1].replace(/<[^>]+>/g, " "));
-    if (text.length < 70) continue;
-    if (
-      /\b(cookie|subscribe|sign in|log in|all rights reserved|javascript|featured\s+lebanon|share:\s*$)/i.test(
-        text
-      )
-    ) {
-      continue;
+const KOSMOS_BOT_USER_AGENT =
+  "KOSMOS-Metadata-Bot/1.0 (+https://kosmosgeo.vercel.app/methodology)";
+const NOSNIPPET_PATTERN = /\b(nosnippet|max-snippet:\s*0)\b/i;
+
+function isAllowedByRobotsTxt(rawText: string, pathWithQuery: string): boolean {
+  const groups: Array<{
+    agents: string[];
+    rules: Array<{ allow: boolean; pattern: string }>;
+  }> = [];
+  let currentAgents: string[] = [];
+  let currentRules: Array<{ allow: boolean; pattern: string }> = [];
+  let seenRule = false;
+
+  const flush = () => {
+    if (currentAgents.length > 0) {
+      groups.push({ agents: currentAgents, rules: currentRules });
     }
-    if (text.length <= 260) return text;
-    const sentenceCut = text.slice(0, 260).lastIndexOf(". ");
-    return sentenceCut > 90
-      ? text.slice(0, sentenceCut + 1)
-      : `${text.slice(0, 257)}...`;
+    currentAgents = [];
+    currentRules = [];
+    seenRule = false;
+  };
+
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+    const field = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    if (field === "user-agent") {
+      if (seenRule) flush();
+      if (val) currentAgents.push(val.toLowerCase());
+    } else if (field === "disallow" && currentAgents.length > 0) {
+      seenRule = true;
+      if (val) currentRules.push({ allow: false, pattern: val });
+    } else if (field === "allow" && currentAgents.length > 0) {
+      seenRule = true;
+      if (val) currentRules.push({ allow: true, pattern: val });
+    }
   }
-  return null;
+  flush();
+
+  const botGroups = groups.filter((g) =>
+    g.agents.some((a) => a === "kosmos-metadata-bot" || a === "kosmos")
+  );
+  const targets =
+    botGroups.length > 0
+      ? botGroups
+      : groups.filter((g) => g.agents.includes("*"));
+  if (targets.length === 0) return true;
+
+  let bestLen = -1;
+  let bestAllow = true;
+  for (const group of targets) {
+    for (const rule of group.rules) {
+      const anchored = rule.pattern.endsWith("$");
+      const core = anchored ? rule.pattern.slice(0, -1) : rule.pattern;
+      const escaped = core
+        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*");
+      if (new RegExp(`^${escaped}${anchored ? "$" : ""}`).test(pathWithQuery)) {
+        const len = rule.pattern.length;
+        if (len > bestLen || (len === bestLen && rule.allow)) {
+          bestLen = len;
+          bestAllow = rule.allow;
+        }
+      }
+    }
+  }
+  return bestAllow;
+}
+
+function createRobotsChecker() {
+  const cache = new Map<string, Promise<string | null | "blocked">>();
+  const load = (origin: string) => {
+    const existing = cache.get(origin);
+    if (existing) return existing;
+    const req = (async (): Promise<string | null | "blocked"> => {
+      try {
+        const res = await fetch(`${origin}/robots.txt`, {
+          headers: { Accept: "text/plain", "User-Agent": KOSMOS_BOT_USER_AGENT },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (res.status === 404 || res.status === 410) return null;
+        if (!res.ok) return "blocked";
+        return (await res.text()).slice(0, 200_000);
+      } catch {
+        return "blocked";
+      }
+    })();
+    cache.set(origin, req);
+    return req;
+  };
+  return async (rawUrl: string): Promise<boolean> => {
+    try {
+      const parsed = new URL(rawUrl);
+      const txt = await load(parsed.origin);
+      if (txt === "blocked") return false;
+      if (txt === null) return true;
+      return isAllowedByRobotsTxt(txt, `${parsed.pathname}${parsed.search}`);
+    } catch {
+      return false;
+    }
+  };
 }
 
 function isNoisyMetaDescription(desc: string, title: string | null): boolean {
@@ -640,10 +722,23 @@ function isNoisyMetaDescription(desc: string, title: string | null): boolean {
   return false;
 }
 
-function extractHeadMeta(htmlHead: string): {
+function extractHeadMeta(htmlChunk: string): {
   title: string | null;
   description: string | null;
 } {
+  const htmlHead = htmlChunk.split(/<\/head>/i)[0] ?? htmlChunk;
+
+  const robotsMeta =
+    /<meta[^>]+name=["'](?:robots|googlebot)["'][^>]+content=["']([^"']{1,160})["']/i.exec(
+      htmlHead
+    )?.[1] ??
+    /<meta[^>]+content=["']([^"']{1,160})["'][^>]+name=["'](?:robots|googlebot)["']/i.exec(
+      htmlHead
+    )?.[1];
+  if (robotsMeta && NOSNIPPET_PATTERN.test(robotsMeta)) {
+    return { title: null, description: null };
+  }
+
   const ogTitle =
     /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([\s\S]{8,300}?)["']/i.exec(
       htmlHead
@@ -681,38 +776,42 @@ function extractHeadMeta(htmlHead: string): {
     description = null;
   }
 
-  if (!description) {
-    description = extractLeadParagraph(htmlHead);
-  }
-
   return { title, description };
 }
 
-async function fetchArticleHeadMeta(url: string): Promise<{
+async function fetchArticleHeadMeta(
+  url: string,
+  isRobotsAllowed: (target: string) => Promise<boolean>
+): Promise<{
   title: string | null;
   description: string | null;
 }> {
   try {
+    if (!(await isRobotsAllowed(url))) {
+      return { title: null, description: null };
+    }
     const res = await fetch(url, {
       headers: {
         Accept: "text/html,application/xhtml+xml",
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "User-Agent": KOSMOS_BOT_USER_AGENT,
       },
       signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return { title: null, description: null };
+    const xRobotsTag = res.headers.get("x-robots-tag");
+    if (xRobotsTag && NOSNIPPET_PATTERN.test(xRobotsTag)) {
+      return { title: null, description: null };
+    }
     const reader = res.body?.getReader();
     if (!reader) return { title: null, description: null };
     let htmlChunk = "";
     const decoder = new TextDecoder();
-    while (htmlChunk.length < 130000) {
+    while (htmlChunk.length < 64000) {
       const { done, value } = await reader.read();
       if (done) break;
       htmlChunk += decoder.decode(value, { stream: true });
-      if (htmlChunk.includes("</head>") && htmlChunk.length > 45000) {
-        const headAttempt = extractHeadMeta(htmlChunk);
-        if (headAttempt.description) break;
+      if (htmlChunk.includes("</head>")) {
+        break;
       }
     }
     await reader.cancel().catch(() => {});
@@ -725,12 +824,16 @@ async function fetchArticleHeadMeta(url: string): Promise<{
 async function enrichItemsHeadMeta(
   items: NormalizedFeedItem[],
   countryLookup: Map<string, { name: string; centroidLat: number; centroidLng: number }>,
-  matchers: Array<{ iso3: string; patterns: RegExp[] }>
+  matchers: Array<{ iso3: string; patterns: RegExp[] }>,
+  isRobotsAllowed: (target: string) => Promise<boolean>
 ): Promise<NormalizedFeedItem[]> {
   const verified: NormalizedFeedItem[] = [];
   await Promise.allSettled(
     items.map(async (item) => {
-      const { title, description } = await fetchArticleHeadMeta(item.originalUrl);
+      const { title, description } = await fetchArticleHeadMeta(
+        item.originalUrl,
+        isRobotsAllowed
+      );
       if (!description) return;
       if (title) item.title = title.slice(0, 500);
       if (NON_GEOPOLITICAL_TITLE_PATTERN.test(item.title)) return;
@@ -766,6 +869,7 @@ async function fetchGdeltV2Items(
   validIso3Set: Set<string>,
   countryLookup: Map<string, { name: string; centroidLat: number; centroidLng: number }>,
   matchers: Array<{ iso3: string; patterns: RegExp[] }>,
+  isRobotsAllowed: (target: string) => Promise<boolean>,
   maxRecords = 25
 ): Promise<NormalizedFeedItem[]> {
   const lastRes = await fetch(GDELT_LAST_UPDATE_URL, {
@@ -899,7 +1003,7 @@ async function fetchGdeltV2Items(
     });
   }
 
-  return await enrichItemsHeadMeta(results, countryLookup, matchers);
+  return await enrichItemsHeadMeta(results, countryLookup, matchers, isRobotsAllowed);
 }
 
 function decodeXmlEntities(text: string): string {
@@ -1542,6 +1646,7 @@ Deno.serve(async (req: Request) => {
     failed: number;
   }> = [];
   const errors: string[] = [];
+  const isRobotsAllowed = createRobotsChecker();
 
   const feedRuns: Array<{
     label: string;
@@ -1551,7 +1656,13 @@ Deno.serve(async (req: Request) => {
     {
       label: "GDELT v2",
       source: GDELT_V2_SOURCE,
-      promise: fetchGdeltV2Items(validIso3Set, countryLookup, matchers, 45),
+      promise: fetchGdeltV2Items(
+        validIso3Set,
+        countryLookup,
+        matchers,
+        isRobotsAllowed,
+        45
+      ),
     },
     {
       label: "UN News",
@@ -1659,7 +1770,7 @@ Deno.serve(async (req: Request) => {
           nextSummary = nextSummary.replace(/\s*\([A-Z][^()]{2,55}(?:,[^()]+)+\)\s*$/, "").trim();
 
           if (needsWebFetch(row) && url) {
-            const headMeta = await fetchArticleHeadMeta(url);
+            const headMeta = await fetchArticleHeadMeta(url, isRobotsAllowed);
             if (headMeta.title) nextTitle = headMeta.title.slice(0, 500);
             if (headMeta.description) {
               nextSummary = headMeta.description;

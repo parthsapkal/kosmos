@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchGdeltDocArticles, GdeltFetchError } from "../gdelt.ts";
-import { parseGdeltV2CsvRows } from "../gdelt-v2-events.ts";
+import { extractHeadMeta, parseGdeltV2CsvRows } from "../gdelt-v2-events.ts";
+import { isPathAllowedByRobotsTxt } from "../robots.ts";
 import { runGdeltIngestion } from "../ingest-gdelt.ts";
 import {
   IngestionPersistenceError,
@@ -499,5 +500,40 @@ describe("GDELT v2 CSV & UN News RSS adapters", () => {
       78
     );
     assert.equal(clipped.endsWith(" as a..."), false);
+  });
+
+  it("enforces robots.txt, nosnippet, and <head>-only preview extraction without body scraping", () => {
+    const robotsTxt = `
+      User-agent: *
+      Disallow: /private/
+
+      User-agent: KOSMOS-Metadata-Bot
+      Disallow: /world/
+      Allow: /world/public-brief
+    `;
+
+    assert.equal(isPathAllowedByRobotsTxt(robotsTxt, "/world/article-1"), false);
+    assert.equal(isPathAllowedByRobotsTxt(robotsTxt, "/world/public-brief"), true);
+    assert.equal(isPathAllowedByRobotsTxt(robotsTxt, "/news/global-1"), true);
+
+    const nosnippetHtml = `
+      <html><head>
+        <meta name="robots" content="index, nosnippet" />
+        <meta property="og:title" content="Restricted article title" />
+        <meta name="description" content="This snippet must not be extracted when nosnippet is set by publisher." />
+      </head><body><p>Body paragraph that should never be scraped.</p></body></html>
+    `;
+    const restricted = extractHeadMeta(nosnippetHtml);
+    assert.equal(restricted.description, null);
+
+    const bodyOnlyHtml = `
+      <html><head>
+        <title>Headline Without Meta Preview | Example News</title>
+      </head><body>
+        <p>Long copyrighted body paragraph exceeding seventy characters that must never be scraped by KOSMOS.</p>
+      </body></html>
+    `;
+    const bodyOnly = extractHeadMeta(bodyOnlyHtml);
+    assert.equal(bodyOnly.description, null);
   });
 });

@@ -53,9 +53,9 @@ Every record's verification methodology and open licensing registry is documente
 Live event nodes stay current automatically without manual intervention:
 
 1. **Scheduled Background Sync:** Supabase executes an active `pg_cron` schedule (`kosmos-sync-live-feeds`, `0 */2 * * *` — every 2 hours UTC), invoking the deployed Supabase Edge Function `supabase/functions/sync-live-feeds/index.ts` authenticated via Vault (`x-kosmos-cron-token`).
-2. **Feed Filtering:** Pulls geolocated events from **GDELT v2 Events** (filtering bilateral geopolitical actors and URLs) alongside official multilateral dispatches from **UN News RSS**.
-3. **Real News Summaries (No Synthetic Stubs):** For each candidate article, the summarizer fetches up to `130 KB` of publisher HTML with a standard browser `User-Agent` and extracts the 1–2 sentence news summary from `<meta name="description">`, `og:description`, `twitter:description`, or the first clean journalistic `<p>` lead paragraph.
-4. **Quality & Copyright Guardrails:** Decodes HTML entities, cleans boilerplate URL titles, rejects non-geopolitical noise or stub pages lacking a valid summary, deduplicates idempotently by canonical URL and external ID, and never downloads or stores full copyrighted articles.
+2. **Multi-Feed Discovery:** Pulls geolocated events from **GDELT v2 Events** (filtered for geopolitical actors and URLs), official multilateral dispatches from **UN News RSS** and **GDACS Alerts**, and real-time physical telemetry from **USGS Earthquakes (M4.5+)** and **NASA EONET**.
+3. **Robots-Compliant Link-Preview Summaries (No Body Scraping):** Identifies transparently as `KOSMOS-Metadata-Bot/1.0 (+https://kosmosgeo.vercel.app/methodology)`, checks each domain's `/robots.txt` and `nosnippet` / `max-snippet:0` directives before fetching, reads only `<head>` OpenGraph / meta preview tags (`<meta name="description">`, `og:description`, `twitter:description`), and never scrapes copyrighted article `<body>` paragraphs.
+4. **Quality & Copyright Guardrails:** Decodes HTML entities, cleans boilerplate URL titles, rejects non-geopolitical noise or stub pages lacking a valid summary, re-anchors mismatched GDELT coordinates (`location-resolver.ts`), deduplicates idempotently by canonical URL and external ID, and links readers directly to the publisher.
 
 ---
 
